@@ -1,0 +1,80 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <FontFamily x:Key="UI">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, Microsoft YaHei, Noto Sans SC</FontFamily>
+  <FontFamily x:Key="Symbols">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+  <SolidColorBrush x:Key="Canvas" Color="#0B0C0E" />
+  <SolidColorBrush x:Key="Surface" Color="#18191B" />
+  <SolidColorBrush x:Key="Lift" Color="#292A2C" />
+  <SolidColorBrush x:Key="Line" Color="#19FFFFFF" />
+  <SolidColorBrush x:Key="Text" Color="#F7FFFFFF" />
+  <SolidColorBrush x:Key="Body" Color="#D4D4D6" />
+  <SolidColorBrush x:Key="Muted" Color="#AAAAAE" />
+  <SolidColorBrush x:Key="Accent" Color="#EFFFFFFF" />
+  <SolidColorBrush x:Key="AccentLight" Color="#FFFFFF" />
+  <SolidColorBrush x:Key="Ink" Color="#141415" />
+  <SolidColorBrush x:Key="Highlight" Color="#242527" />
+  <SolidColorBrush x:Key="Star" Color="#EEEEF0" />
+  <SolidColorBrush x:Key="Danger" Color="#FF8F8E" />
+  <SolidColorBrush x:Key="Fog" Color="#18FFFFFF" />
+  <RadialGradientBrush x:Key="LibraryBackdrop" Center=".26,-.08" GradientOrigin=".26,-.08" RadiusX=".96" RadiusY=".82">
+    <GradientStop Color="#1C1D20" Offset="0"/>
+    <GradientStop Color="#141517" Offset=".37"/>
+    <GradientStop Color="#0E0F11" Offset=".68"/>
+    <GradientStop Color="#0B0C0E" Offset="1"/>
+  </RadialGradientBrush>
+  <LinearGradientBrush x:Key="CinemaFloor" StartPoint="0,0" EndPoint="0,1">
+    <GradientStop Color="#000B0C0E" Offset=".45"/>
+    <GradientStop Color="#240B0C0E" Offset=".63"/>
+    <GradientStop Color="#900B0C0E" Offset=".82"/>
+    <GradientStop Color="#F10B0C0E" Offset=".96"/>
+    <GradientStop Color="#FF0B0C0E" Offset="1"/>
+  </LinearGradientBrush>
+  <LinearGradientBrush x:Key="BottomFade" StartPoint="0,0" EndPoint="0,1">
+    <GradientStop Color="#000B0C0E" Offset="0.56" />
+    <GradientStop Color="#B30B0C0E" Offset="1" />
+  </LinearGradientBrush>
+  <!-- A cinema ticket, with the same die cut and tilt at both sizes. -->
+  <RotateTransform x:Key="TicketTilt" Angle="-12"/>
+  <!-- Shared by the ticket and selected glyphs only. Keep fills and tracks neutral. -->
+  <SolidColorBrush x:Key="BrandAccent" Color="#FF5527"/>
+  <PathGeometry x:Key="TicketShape" Figures="M0,0 H22 A10,10 0 0 0 42,0 H100 V96 H42 A10,10 0 0 0 22,96 H0 Z"/>
+  <SolidColorBrush x:Key="TicketInk" Color="#211B19"/>
+  <DrawingImage x:Key="Brand">
+    <DrawingImage.Drawing>
+      <DrawingGroup Transform="{StaticResource TicketTilt}">
+        <GeometryDrawing Brush="{StaticResource BrandAccent}" Geometry="{StaticResource TicketShape}"/>
+        <!-- Wider perforations and a larger play symbol for the sidebar and taskbar. -->
+        <GeometryDrawing Brush="{StaticResource TicketInk}"
+                         Geometry="M29,20 H35 V32 H29 Z M29,42 H35 V54 H29 Z M29,64 H35 V76 H29 Z
+                                   M49,21 L92,48 49,75 Z"/>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+  <DrawingImage x:Key="BrandLarge">
+    <DrawingImage.Drawing>
+      <DrawingGroup Transform="{StaticResource TicketTilt}">
+        <GeometryDrawing Brush="{StaticResource BrandAccent}" Geometry="{StaticResource TicketShape}"/>
+        <GeometryDrawing Brush="{StaticResource TicketInk}"
+                         Geometry="M30.5,17 H33.5 V24 H30.5 Z M30.5,31 H33.5 V38 H30.5 Z
+                                   M30.5,45 H33.5 V52 H30.5 Z M30.5,59 H33.5 V66 H30.5 Z
+                                   M30.5,73 H33.5 V80 H30.5 Z M50,23 L91,48 50,73 Z"/>
+        <!-- Condensed LOVIS lettering down the ticket stub. -->
+        <DrawingGroup Transform="0,-1,1,0,6.5,80">
+          <GeometryDrawing Brush="{StaticResource TicketInk}"
+                           Geometry="M0,0 H5 V14 H11 V18 H0 Z
+                                     M19.5,-.25 Q26,-.25 26,6 V12 Q26,18.25 19.5,18.25
+                                     Q13,18.25 13,12 V6 Q13,-.25 19.5,-.25 Z
+                                     M19.5,3.5 Q18,3.5 18,5.5 V12.5 Q18,14.5 19.5,14.5
+                                     Q21,14.5 21,12.5 V5.5 Q21,3.5 19.5,3.5 Z
+                                     M27.5,0 H32.7 L34.7,12.8 36.6,0 H41.6 L37.9,18 H31.2 Z
+                                     M43.5,0 H48.5 V18 H43.5 Z
+                                     M63.4,6.1 H58.7 V4.9 Q58.7,3.3 57.25,3.3 Q55.9,3.3 55.9,4.65
+                                     C55.9,7.7 63.7,7.4 63.7,12.95 Q63.7,18.25 57.15,18.25
+                                     Q50.8,18.25 50.8,12.7 V11.55 H55.6 V13 Q55.6,14.7 57.2,14.7
+                                     Q58.7,14.7 58.7,13.2 C58.7,10.2 51,10.55 51,4.95
+                                     Q51,-.25 57.3,-.25 Q63.4,-.25 63.4,5.2 Z"/>
+        </DrawingGroup>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+</ResourceDictionary>

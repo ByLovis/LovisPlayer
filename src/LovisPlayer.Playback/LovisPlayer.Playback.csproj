@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../LovisPlayer.Core/LovisPlayer.Core.csproj" />
+    <None Include="../../native/win-x64/libmpv-2.dll" Link="libmpv-2.dll" ExcludeFromSingleFile="true" CopyToOutputDirectory="IfDifferent" CopyToPublishDirectory="IfDifferent" />
+    <None Include="../../native/win-x64/vulkan-1.dll" Link="vulkan-1.dll" ExcludeFromSingleFile="true" CopyToOutputDirectory="IfDifferent" CopyToPublishDirectory="IfDifferent" />
+  </ItemGroup>
+  <Target Name="CheckMpv" BeforeTargets="PrepareForBuild" Condition="!Exists('../../native/win-x64/libmpv-2.dll')">
+    <Error Text="Missing libmpv-2.dll. Run tools/Bootstrap.ps1 from the repository root." />
+  </Target>
+  <Target Name="CheckVulkanLoader" BeforeTargets="PrepareForBuild" Condition="!Exists('../../native/win-x64/vulkan-1.dll')">
+    <Error Text="Missing vulkan-1.dll. Run tools/Bootstrap.ps1 from the repository root." />
+  </Target>
+</Project>

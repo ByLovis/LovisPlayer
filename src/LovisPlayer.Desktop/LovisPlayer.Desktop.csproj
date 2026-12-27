@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LovisPlayer</AssemblyName>
+    <RootNamespace>LovisPlayer.Desktop</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets/LovisPlayer.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LovisPlayer.Playback/LovisPlayer.Playback.csproj" />
+    <InternalsVisibleTo Include="LovisPlayer.UiTests" />
+    <Resource Include="Assets/*.png" />
+    <Resource Include="Optics/Lens.ps" />
+    <Content Include="Assets/VideoGlass.glsl" ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets/HDR10.mp4" ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+    <Using Include="System.Windows" />
+    <Using Include="System.Windows.Controls" />
+    <Using Include="System.Windows.Media" />
+    <Using Include="LovisPlayer.Core" />
+  </ItemGroup>
+</Project>

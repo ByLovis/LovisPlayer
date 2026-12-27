@@ -1,0 +1,34 @@
+name: 问题反馈
+description: 播放、媒体库、安装或界面异常
+body:
+  - type: markdown
+    attributes:
+      value: 请遮住截图里的账号、服务地址和访问令牌。涉及隐私或安全漏洞时，请按 SECURITY.md 私下报告。
+  - type: input
+    id: version
+    attributes:
+      label: LovisPlayer 版本和安装方式
+      placeholder: 版本号见「设置 → 关于」，请注明安装版或免安装版
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows 版本
+      placeholder: 如果与画面有关，请一并说明显卡、HDR 状态和缩放比例
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何复现
+      description: 从哪里打开的媒体？做了哪些操作？实际发生了什么？
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的结果
+  - type: textarea
+    id: details
+    attributes:
+      label: 补充信息
+      description: 播放问题可附按 I 打开的诊断信息。请只提供允许公开的样片。

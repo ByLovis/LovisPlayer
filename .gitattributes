@@ -1,0 +1,8 @@
+* text=auto eol=lf
+
+# Keep upstream notices byte-for-byte, including files with CRLF.
+licenses/** -text whitespace=cr-at-eol
+*.png binary
+*.ico binary
+*.mp4 binary
+*.ps binary

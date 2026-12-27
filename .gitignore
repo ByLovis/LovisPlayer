@@ -1,0 +1,28 @@
+# Build outputs and downloaded tools
+.artifacts/
+.worktrees/
+__pycache__/
+*.pyc
+bin/
+obj/
+dist/
+native/**/libmpv-*.dll
+native/**/vulkan-1.dll
+*.user
+*.suo
+.vs/
+.idea/
+*.sln.DotSettings.user
+TestResults/
+# Never version private settings, temporary captures or credentials
+.env
+.env.*
+*.local.json
+*.log
+*.dmp
+profile.bin*
+*.pfx
+*.p12
+*.key
+*.pem
+*.snk

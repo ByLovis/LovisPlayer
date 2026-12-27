@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LovisPlayer.Core/LovisPlayer.Core.csproj" />
+    <Project Path="src/LovisPlayer.Playback/LovisPlayer.Playback.csproj" />
+    <Project Path="src/LovisPlayer.Desktop/LovisPlayer.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LovisPlayer.Tests/LovisPlayer.Tests.csproj" />
+    <Project Path="tests/LovisPlayer.UiTests/LovisPlayer.UiTests.csproj" />
+  </Folder>
+</Solution>
