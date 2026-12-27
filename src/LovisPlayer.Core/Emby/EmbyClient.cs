@@ -39,6 +39,7 @@ public sealed partial class EmbyClient
         MaxDepth = 64
     };
 
+    private readonly FnTvClient? _fn;
     private readonly HttpClient _http;
     private readonly Uri _root;
     private readonly string _deviceId;
@@ -59,6 +60,7 @@ public sealed partial class EmbyClient
         if (server.Kind != SourceKind.Emby || !Endpoints.IsWeb(_root) || _root.UserInfo != "" ||
             server.UserId.Length == 0 || server.Secret.Length == 0)
             throw new ArgumentException("需要有效的 Emby 登录信息。");
+        if (server.IsFnTv) _fn = new(http, server, EnsureVerifiedAsync);
         _user = $"Users/{E(server.UserId)}";
     }
 
@@ -102,9 +104,10 @@ public sealed partial class EmbyClient
     public async Task VerifyServerAsync(CancellationToken ct = default)
     {
         Volatile.Write(ref _verifiedUntil, 0);
-        var info = await PublicInfoAsync(_http, _root, _deviceId, ct).ConfigureAwait(false);
-        if (info.Id != Server.ServerId)
-            throw new ServiceException("该地址的 Emby 服务器已更换，请重新登录。", HttpStatusCode.Unauthorized);
+        var id = _fn != null ? await _fn.ServerIdAsync(ct).ConfigureAwait(false)
+            : (await PublicInfoAsync(_http, _root, _deviceId, ct).ConfigureAwait(false)).Id;
+        if (id != Server.ServerId)
+            throw new ServiceException("该地址的服务器已更换，请重新登录。", HttpStatusCode.Unauthorized);
         Volatile.Write(ref _verifiedUntil, Environment.TickCount64 + 900_000);
     }
 
@@ -122,17 +125,20 @@ public sealed partial class EmbyClient
         finally { _identity.Release(); }
     }
 
-    public Task LogoutAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Post, "Sessions/Logout", null, ct);
+    public Task LogoutAsync(CancellationToken ct = default) =>
+        _fn != null ? Task.CompletedTask : SendAsync(HttpMethod.Post, "Sessions/Logout", null, ct);
 
     public async Task<IReadOnlyList<MediaItem>> ViewsAsync(CancellationToken ct = default) =>
+        _fn != null ? (await _fn.ListAsync("mediadb/list", ct).ConfigureAwait(false)).Items :
         (await GetAsync<ItemPage>($"{_user}/Views?IncludeExternalContent=false", ct).ConfigureAwait(false)).Items
         .Where(i => i.CollectionType is not ("music" or "books" or "photos" or "musicvideos" or "games" or "livetv")).ToList();
 
     public Task<MediaItem> ItemAsync(string id, CancellationToken ct = default) =>
-        GetAsync<MediaItem>($"{_user}/Items/{E(id)}?Fields={DetailFields}", ct);
+        _fn != null ? _fn.ItemAsync(id, ct) : GetAsync<MediaItem>($"{_user}/Items/{E(id)}?Fields={DetailFields}", ct);
 
     public Task<ItemPage> ItemsAsync(LibraryQuery query, CancellationToken ct = default)
     {
+        if (_fn != null) return _fn.ItemsAsync(query, ct);
         string? types = query.Types ?? (query.Recursive ? AllTypes : null);
         var parameters = Endpoints.Query(("ParentId", query.Parent), ("IncludeItemTypes", types),
             ("Recursive", query.Recursive ? "true" : "false"), ("StartIndex", Math.Max(0, query.Start).ToString()),
@@ -146,32 +152,37 @@ public sealed partial class EmbyClient
         return GetAsync<ItemPage>($"{_user}/Items?{parameters}", ct);
     }
 
-    public Task<ItemPage> ResumeAsync(CancellationToken ct = default) => GetAsync<ItemPage>(
+    public Task<ItemPage> ResumeAsync(CancellationToken ct = default) =>
+        _fn != null ? _fn.ListAsync("play/list", ct) : GetAsync<ItemPage>(
         $"{_user}/Items/Resume?Recursive=true&MediaTypes=Video&Limit=16&Fields={ListFields}&ImageTypeLimit=1", ct);
 
-    public Task<ItemPage> NextUpAsync(string? seriesId, CancellationToken ct = default) => GetAsync<ItemPage>(
+    public Task<ItemPage> NextUpAsync(string? seriesId, CancellationToken ct = default) =>
+        _fn != null ? Task.FromResult(new ItemPage()) : GetAsync<ItemPage>(
         $"Shows/NextUp?UserId={E(Server.UserId)}&Limit=16" +
         (seriesId != null ? $"&SeriesId={E(seriesId)}" : $"&Fields={ListFields}"), ct);
 
-    public Task<ItemPage> SeasonsAsync(string seriesId, CancellationToken ct = default) => GetAsync<ItemPage>(
+    public Task<ItemPage> SeasonsAsync(string seriesId, CancellationToken ct = default) =>
+        _fn != null ? _fn.ListAsync($"season/list/{E(seriesId)}", ct) : GetAsync<ItemPage>(
         $"Shows/{E(seriesId)}/Seasons?UserId={E(Server.UserId)}&IsMissing=false", ct);
 
     // The season strip and autoplay queue only need the default episode summary and user progress.
     // ItemAsync fetches file versions and streams once the user opens an episode or starts playback.
     public Task<ItemPage> EpisodesAsync(string seriesId, string? seasonId, CancellationToken ct = default) =>
-        GetAsync<ItemPage>($"Shows/{E(seriesId)}/Episodes?UserId={E(Server.UserId)}&IsMissing=false" +
+        _fn != null ? _fn.EpisodesAsync(seriesId, seasonId, ct) : GetAsync<ItemPage>($"Shows/{E(seriesId)}/Episodes?UserId={E(Server.UserId)}&IsMissing=false" +
             (seasonId != null ? $"&SeasonId={E(seasonId)}" : ""), ct);
 
-    public Task<ItemPage> SimilarAsync(string id, CancellationToken ct = default) => GetAsync<ItemPage>(
+    public Task<ItemPage> SimilarAsync(string id, CancellationToken ct = default) =>
+        _fn != null ? Task.FromResult(new ItemPage()) : GetAsync<ItemPage>(
         $"Items/{E(id)}/Similar?UserId={E(Server.UserId)}&Limit=12&Fields={ListFields}", ct);
 
     public Task SetFavoriteAsync(string id, bool favorite, CancellationToken ct = default) =>
-        SendAsync(favorite ? HttpMethod.Post : HttpMethod.Delete, $"{_user}/FavoriteItems/{E(id)}", null, ct);
+        _fn != null ? throw new ServiceException("飞牛影视暂不支持修改收藏。") : SendAsync(favorite ? HttpMethod.Post : HttpMethod.Delete, $"{_user}/FavoriteItems/{E(id)}", null, ct);
 
     private sealed record PlayedResult(bool? Played, string? ItemId);
 
     public async Task SetPlayedAsync(string id, bool played, CancellationToken ct = default)
     {
+        if (_fn != null) throw new ServiceException("飞牛影视暂不支持手动标记已看。");
         await EnsureVerifiedAsync(ct).ConfigureAwait(false);
         using var request = Request(played ? HttpMethod.Post : HttpMethod.Delete, $"{_user}/PlayedItems/{E(id)}");
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
@@ -247,7 +258,7 @@ public sealed partial class EmbyClient
         var path = $"Items/{E(art.ItemId)}/Images/{E(art.Type)}/{art.Index}?MaxWidth={Math.Clamp(art.Size, 64, 3840)}&Quality=88&Format={format}";
         if (art.Tag != null) path += $"&Tag={E(art.Tag)}";
         await EnsureVerifiedAsync(ct).ConfigureAwait(false);
-        using var request = Request(HttpMethod.Get, path);
+        using var request = _fn != null ? _fn.ImageRequest(art) : Request(HttpMethod.Get, path);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linked.CancelAfter(TimeSpan.FromSeconds(18));
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);

@@ -69,7 +69,7 @@ public partial class MainWindow
                 .DistinctBy(e => e.Id).ToList();
             var playback = header.Playback;
             playback.RowSeasonId = seasonId;
-            marks.Visibility = currentSeason is { Type: "Season" } && currentSeason.Id != series &&
+            marks.Visibility = !client.Server.IsFnTv && currentSeason is { Type: "Season" } && currentSeason.Id != series &&
                 !string.IsNullOrWhiteSpace(currentSeason.Id) && episodes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             bool complete = page.TotalRecordCount <= episodes.Count && page.Items.Count == episodes.Count &&
                 (currentSeason?.ChildCount ?? 0) <= episodes.Count;

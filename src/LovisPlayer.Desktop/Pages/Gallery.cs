@@ -26,7 +26,7 @@ public partial class MainWindow
         var fields = new[] { "DateCreated", "SortName", "ProductionYear", "CommunityRating", "DatePlayed", "Runtime" };
         var controls = Row();
         void Update(LibraryQuery updated) => Navigate(route with { Query = updated, PageIndex = 0 }, true);
-        if (route.Kind == Section.Gallery && query.Filter != "IsResumable")
+        if (!client.Server.IsFnTv && route.Kind == Section.Gallery && query.Filter != "IsResumable")
         {
             var genres = new ContentControl();
             var years = new ContentControl();
@@ -37,7 +37,7 @@ public partial class MainWindow
             controls.Children.Add(Choices(["全部状态", "未观看", "已看完", "已收藏"],
                 Math.Max(0, Array.IndexOf(filters, query.Filter)), index => Update(query with { Filter = filters[index] }), 116).Space(right: 8));
         }
-        controls.Children.Add(Choices(["入库时间", "标题", "上映年份", "评分", "最近播放", "片长"],
+        if (!client.Server.IsFnTv) controls.Children.Add(Choices(["入库时间", "标题", "上映年份", "评分", "最近播放", "片长"],
             Math.Max(0, Array.IndexOf(fields, query.Sort)), index => Update(query with { Sort = fields[index], Ascending = index == 1 }), 116));
         controls.Children.Add(Symbol(query.Ascending ? "\uE74A" : "\uE74B", query.Ascending ? "升序" : "降序",
             () => Update(query with { Ascending = !query.Ascending }), standalone: true).Space(left: 8));

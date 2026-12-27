@@ -53,6 +53,7 @@ public sealed class PlayerSettings
 // The complete settings payload is protected by DPAPI. Passwords for Emby are never persisted.
 public sealed class LibrarySource
 {
+    public bool IsFnTv { get; init; }
     public string Key { get; init; } = Guid.NewGuid().ToString("N");
     public SourceKind Kind { get; init; }
     public string Name { get; set; } = "";
@@ -66,7 +67,7 @@ public sealed class LibrarySource
     [JsonIgnore]
     public string TypeName => Kind switch
     {
-        SourceKind.Emby => "Emby",
+        SourceKind.Emby => IsFnTv ? "飞牛影视" : "Emby",
         SourceKind.Folder => Address.StartsWith(@"\\", StringComparison.Ordinal) ? "SMB" : "本地目录",
         SourceKind.WebDav => "WebDAV",
         SourceKind.OpenList => "OpenList / AList",

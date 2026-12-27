@@ -396,9 +396,9 @@ public partial class MainWindow
             if (!favorite && item.IsEpisode) playback.WatchChanged += Label;
             actions.Children.Add(button.Space(right: 8, bottom: 4));
         }
-        AddStateButton(true);
+        if (!client.Server.IsFnTv) AddStateButton(true);
         if (item.IsSeries) actions.Children.Add(replay);
-        if (item.IsVideo) AddStateButton(false);
+        if (item.IsVideo && !client.Server.IsFnTv) AddStateButton(false);
         text.Children.Add(actions.Space(top: 16));
 
         MediaItem? target = null;

@@ -40,6 +40,7 @@ public partial class MainWindow
         else
         {
             var grid = new TilePanel(240, 16, 3, 16);
+            grid.Children.Add(QuickAction("连接飞牛影视", "局域网媒体库与续播", Glyph.Internet, () => AddEmby(fnTv: true)));
             grid.Children.Add(QuickAction("连接 Emby", "电影与剧集", Glyph.Internet, () => AddEmby()));
             grid.Children.Add(QuickAction("文件夹 / SMB", "本地目录和网络共享", Glyph.Folder, () => AddFolder()));
             grid.Children.Add(QuickAction("WebDAV", "访问 NAS 和文件服务器", Glyph.Library, () => AddLocation(SourceKind.WebDav)));
@@ -62,6 +63,7 @@ public partial class MainWindow
     private void ChooseSource(bool network)
     {
         var dialog = new Sheet(this, network ? "网盘与 NAS" : "添加媒体源");
+        dialog.Option("飞牛影视（局域网）", "通过 IP 连接，读取并同步播放进度", Glyph.Internet, () => AddEmby(fnTv: true));
         if (!network) dialog.Option("Emby", "从服务器同步媒体库、收藏与进度", Glyph.Internet, () => AddEmby());
         dialog.Option("本地目录 / SMB", "文件夹、映射驱动器和 Windows 共享", Glyph.Folder, () => AddFolder());
         dialog.Option("WebDAV", "通过 HTTP 或 HTTPS 浏览远程文件", Glyph.Library, () => AddLocation(SourceKind.WebDav));
@@ -81,18 +83,20 @@ public partial class MainWindow
         }
     }
 
-    private void AddEmby(LibrarySource? previous = null)
+    private void AddEmby(LibrarySource? previous = null, bool fnTv = false)
     {
-        var dialog = new Sheet(this, previous == null ? "连接 Emby" : "重新登录");
+        fnTv = previous?.IsFnTv ?? fnTv;
+        var dialog = new Sheet(this, previous != null ? "重新登录" : fnTv ? "连接飞牛影视" : "连接 Emby");
         var address = Field(previous?.Address ?? "", "服务器地址");
         var name = Field(previous?.UserName ?? "", "用户名");
         if (previous != null) { address.IsReadOnly = true; name.IsReadOnly = true; }
         var secret = new PasswordBox { MaxLength = 1024 };
-        dialog.Body.Children.Add(Labeled("服务器地址", address, "例如 https://emby.example.com 或 http://192.168.1.20:8096"));
+        dialog.Body.Children.Add(Labeled("服务器地址", address, fnTv ? "例如 http://192.168.1.20:8005，仅限可信局域网" : "例如 https://emby.example.com 或 http://192.168.1.20:8096"));
         dialog.Body.Children.Add(Labeled("用户名", name));
         dialog.Body.Children.Add(Labeled("密码", secret));
         var insecure = Txt("HTTP 会以明文发送密码和令牌，请仅在可信的局域网中使用。", 12, "Star", wrap: true).Space(top: 12);
-        void Warn() => insecure.Visibility = address.Text.Trim().StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        void Warn() => insecure.Visibility = fnTv && !address.Text.Contains("://") ||
+            address.Text.Trim().StartsWith("http://", StringComparison.OrdinalIgnoreCase)
             ? Visibility.Visible : Visibility.Collapsed;
         Warn();
         address.TextChanged += (_, _) => Warn();
@@ -101,14 +105,16 @@ public partial class MainWindow
         LibrarySource? connected = null;
         dialog.Submit("登录", async ct =>
         {
-            var known = previous ?? Options.Sources.FirstOrDefault(s => s.Kind == SourceKind.Emby &&
+            var known = previous ?? (fnTv ? null : Options.Sources.FirstOrDefault(s => s.Kind == SourceKind.Emby &&
                 s.UserName.Equals(name.Text.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                s.Address == Endpoints.Normalize(address.Text, emby: true).AbsoluteUri);
+                s.Address == Endpoints.Normalize(address.Text, emby: true).AbsoluteUri));
             var device = known?.DeviceId ?? (known == null ? Guid.NewGuid().ToString("N") : Options.DeviceId);
-            var result = await EmbyClient.LoginAsync(_app.Http, address.Text, name.Text, secret.Password, device, ct);
+            var result = fnTv
+                ? await FnTvClient.LoginAsync(_app.Http, address.Text, name.Text, secret.Password, device, ct)
+                : await EmbyClient.LoginAsync(_app.Http, address.Text, name.Text, secret.Password, device, ct);
             ct.ThrowIfCancellationRequested();
             var match = previous ?? Options.Sources.FirstOrDefault(s => s.Kind == SourceKind.Emby &&
-                s.ServerId == result.ServerId && s.UserId == result.UserId && s.Address == result.Address);
+                s.IsFnTv == fnTv && s.ServerId == result.ServerId && s.UserId == result.UserId && s.Address == result.Address);
             if (match != null && result.ServerId == match.ServerId && result.UserId == match.UserId)
             {
                 match.DeviceId = device;
@@ -135,6 +141,7 @@ public partial class MainWindow
             dialog.Option(source.Name, Format.Join(source.UserName, source.SafeAddress), Glyph.Internet,
                 () => SelectServer(source), source.Key == Emby?.Server.Key);
         dialog.Option("本地用户", "仅查看本机播放记录与文件来源", Glyph.Folder, () => SelectServer(null), Emby == null);
+        dialog.Option("连接飞牛影视", "添加局域网账号", Glyph.Add, () => AddEmby(fnTv: true));
         dialog.Option("连接其他服务器", "添加 Emby 账号", Glyph.Add, () => AddEmby());
         dialog.ShowDialog();
     }

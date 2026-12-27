@@ -26,6 +26,8 @@ try
             await EngineTests.RunEnduranceAsync(fixtures);
             break;
         case []:
+            await FnTvTests.RunAsync();
+            Console.WriteLine("PASS  FnTV LAN login, library, playback and progress");
             await GitHubReleaseTests.RunAsync();
             Console.WriteLine("PASS  GitHub release headers, stable versions, HTTP status, bounded responses and cancellation.");
             await EmbyTests.RunAsync();

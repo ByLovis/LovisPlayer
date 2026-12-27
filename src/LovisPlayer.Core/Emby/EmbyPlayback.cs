@@ -11,6 +11,7 @@ public sealed record ExternalAudio(WebMedia Media, string Label, string Language
 public sealed record PlaybackTicket(string ItemId, MediaSource Source, string SessionId, WebMedia Media,
     IReadOnlyList<ExternalSubtitle> Subtitles, bool Transcoding)
 {
+    internal FnTvTracks? FnTracks { get; init; }
     public ExternalAudio? Audio { get; init; }
 }
 public sealed record ProgressState(double Position, double Duration, bool Paused, bool Muted, double Volume, double Speed,
@@ -24,6 +25,7 @@ public sealed partial class EmbyClient
     public async Task<PlaybackTicket> PrepareAsync(MediaItem item, string? version, MediaVersionPreference preference,
         CancellationToken ct, StreamSelection streams = default)
     {
+        if (_fn != null) return await _fn.PrepareAsync(item, ct).ConfigureAwait(false);
         // Only a user-selected ID is binding. The server may add, remove or deny
         // other versions between fetching item metadata and negotiating playback.
         string? requested = version;
@@ -189,6 +191,7 @@ public sealed partial class EmbyClient
 
     public Task ReportAsync(PlaybackTicket ticket, ProgressState state, string kind, CancellationToken ct = default)
     {
+        if (_fn != null) return _fn.ReportAsync(ticket, state, kind, ct);
         var action = kind switch { "Start" => "", "Stop" => "/Stopped", _ => "/Progress" };
         var position = double.IsFinite(state.Position) ? Math.Clamp(state.Position, 0, 1_000_000_000) : 0;
         return SendAsync(HttpMethod.Post, "Sessions/Playing" + action, new

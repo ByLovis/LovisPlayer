@@ -44,6 +44,19 @@ internal static class AccountFlowTests
             string firstKey = "", secondKey = "";
             await WithWindowAsync(folder, server, async (shell, services) =>
             {
+                Click(Find(shell.MainNav, "媒体源"));
+                await ReadyAsync(shell);
+                await Program.CaptureAsync(shell, "sources");
+                await DialogAsync(shell, Find(shell.Page, "连接飞牛影视"), "连接飞牛影视", async form =>
+                {
+                    await Program.CaptureAsync(form, "fntv-login");
+                    Fill(form, First, Wrong);
+                    Click(Find(form, "登录"));
+                    await UntilAsync(() => Find(form, "登录").IsEnabled && Text(form, "请输入局域网 IPv4 地址"),
+                        "FnTV accepted a non-LAN address.");
+                    Check(server.Rejected == 0 && services.Settings.Sources.Count == 0, "Invalid FnTV login reached the server.");
+                    form.Close();
+                });
                 var probe = new Sheet(shell, "Preflight");
                 try
                 {
