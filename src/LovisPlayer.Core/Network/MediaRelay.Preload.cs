@@ -20,6 +20,17 @@ public sealed partial class MediaRelay
             FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous | FileOptions.RandomAccess | FileOptions.DeleteOnClose);
 
         public MediaRange Source { get; } = source;
+        internal DiskSource DiskSource { get; } = new(source,
+            response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream", Validator(response));
+        private volatile PlaybackDisk? _promoted;
+        public bool IsPromoted(Input input, PlaybackDisk? disk) =>
+            disk != null && _promoted == disk && input.Path == path;
+        public bool Promote(PlaybackDisk disk)
+        {
+            if (_invalid || _promoted != null || !disk.Adopt(_file, Available, Length)) return false;
+            _promoted = disk;
+            return true;
+        }
         public long Length => Source.Total;
         public string Mime { get; } = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
         public long Written => Interlocked.Read(ref _written);
@@ -34,24 +45,38 @@ public sealed partial class MediaRelay
             Interlocked.Add(ref _written, block.Length);
         }
 
-        public ValueTask<int> ReadAsync(Memory<byte> block, long offset, CancellationToken ct) =>
-            RandomAccess.ReadAsync(_file, block, offset, ct);
+        public ValueTask<int> ReadAsync(Memory<byte> block, long offset, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            // The same file may now be circular. Its old absolute file offsets
+            // must no longer be read directly, even by an in-flight probe.
+            return _promoted is { } disk ? ValueTask.FromResult(disk.Copy(offset, block.Span)) :
+                RandomAccess.ReadAsync(_file, block, offset, ct);
+        }
 
         public PrefixHit? Match(Input input)
         {
-            long available = Available;
-            if (input.Path != path || available == 0) return null;
+            if (input.Path != path || _invalid) return null;
+            var disk = _promoted;
+            long available = disk?.Written ?? Available;
+            if (available == 0 || disk is { Available: false }) return null;
             var range = input.Range?.Ranges.Single();
             long first = range?.From ?? 0, last = Length - 1;
             if (range is { From: null, To: long suffix }) first = Math.Max(0, Length - suffix);
             else if (range?.To is long end) last = Math.Min(last, end);
             if (first >= Length)
                 return available == Length ? new(this, input, first, last, available) : null;
+            // A promoted probe is independent of the playback cursor. Only
+            // serve fully committed hits here. The pump owns any continuation.
+            if (disk != null && !input.Head && (last >= available || !disk.Contains(first))) return null;
             if (first >= available && !input.Head) return null;
             return new(this, input, first, last, Math.Min(available, last + 1));
         }
 
-        public void Dispose() => _file.Dispose();
+        public void Dispose()
+        {
+            if (_promoted == null) _file.Dispose();
+        }
     }
 
     private sealed record PrefixHit(MediaPrefix Cache, Input Request, long First, long Last, long CachedEnd)
@@ -194,12 +219,12 @@ public sealed partial class MediaRelay
             var part = first ?? next;
             first = null;
             if (part == null) return;
-            if (entry.Threads > 1 && part.Last == hit.Last)
+            if ((entry.Threads > 1 || entry.Capture?.Disk != null) && part.Last == hit.Last)
             {
                 await ForwardPlaybackAsync(entry, part.Response, part.Range, stream, deadline).ConfigureAwait(false);
                 return;
             }
-            if (!await ForwardBodyAsync(part.Response, stream, false, deadline, entry.Capture, part.Range,
+            if (!await ForwardBodyAsync(part.Response, new(this, stream), false, deadline, entry.Capture, part.Range,
                 part.Last + 1 - offset).ConfigureAwait(false)) return;
             offset = part.Last + 1;
         }

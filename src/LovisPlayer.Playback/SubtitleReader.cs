@@ -127,20 +127,26 @@ public static class SubtitleReader
             bool started = false;
             long stalledSince = 0;
             double lastPosition = -1;
+            double progress = 0;
+            // time-pos may disappear at END_FILE. Preserve only observed,
+            // post-restart decoder progress, even through a silent passage.
+            bool Partial(Window part, out SubtitleCue[] lines)
+            {
+                lines = WindowLines(handle, part, buffered: true);
+                if (progress <= part.Start && lines.Length == 0) return false;
+                report?.Invoke(progress);
+                return true;
+            }
             long deadline = Environment.TickCount64 + (stream != null ? 5_000 : window == null ? 240_000 : 90_000);
             while (Environment.TickCount64 < deadline)
             {
                 ct.ThrowIfCancellationRequested();
                 var evt = Native.Wait(handle, .05);
                 ct.ThrowIfCancellationRequested();
+                if (started && stream != null) progress = Math.Max(progress, Native.Number(handle, "time-pos"));
                 if (evt.Id == Native.EventId.EndFile)
                 {
-                    if (started && stream != null && window is { } tail &&
-                        WindowLines(handle, tail, buffered: true) is { Length: > 0 } partial)
-                    {
-                        report?.Invoke(Native.Number(handle, "time-pos"));
-                        return partial;
-                    }
+                    if (started && stream != null && window is { } tail && Partial(tail, out var partial)) return partial;
                     throw EndFailure(Marshal.PtrToStructure<Native.EndFile>(evt.Data));
                 }
                 if (evt.Id == Native.EventId.Shutdown)
@@ -149,12 +155,11 @@ public static class SubtitleReader
                     throw new MpvException(-1, "字幕读取事件积压，请稍后重试。");
                 // A missing index probe can be harmless. If decoding actually
                 // stalls at a hole, salvage complete lines without waiting for I/O.
-                if (stream is { MissingOffset: >= 0 })
+                if (started && stream is { MissingOffset: >= 0 })
                 {
-                    double position = Native.Number(handle, "time-pos");
-                    if (stalledSince == 0 || position != lastPosition)
+                    if (stalledSince == 0 || progress != lastPosition)
                     {
-                        lastPosition = position;
+                        lastPosition = progress;
                         stalledSince = Environment.TickCount64;
                     }
                     else if (Environment.TickCount64 - stalledSince >= 450) break;
@@ -184,23 +189,24 @@ public static class SubtitleReader
                     // keep-open retains sub-lines. Discard any unrelated preroll/packet lookahead.
                     double length = Native.Number(handle, "duration");
                     double expected = length > 0 ? Math.Min(part.End, length) : part.End;
-                    var cues = WindowLines(handle, part, stream != null);
-                    double position = Native.Number(handle, "time-pos");
-                    if (position + 1 < expected && (stream == null || cues.Length == 0))
+                    double position = stream == null ? Native.Number(handle, "time-pos") : progress;
+                    if (stream != null && position + .1 < expected)
+                    {
+                        if (Partial(part, out var available)) return available;
                         throw new InvalidDataException("字幕分段读取中断，请检查网络后重试。");
-                    report?.Invoke(position + 1 < expected ? position : part.End);
+                    }
+                    if (position + 1 < expected)
+                        throw new InvalidDataException("字幕分段读取中断，请检查网络后重试。");
+                    var cues = WindowLines(handle, part, stream != null);
+                    report?.Invoke(part.End);
                     return cues;
                 }
                 if (Native.Read(handle, "demuxer-cache-state", static state =>
                     state["eof"].Flag && state["fw-bytes"].Int64 == 0))
                     return Lines(handle);
             }
-            if (started && stream != null && window is { } remaining &&
-                WindowLines(handle, remaining, buffered: true) is { Length: > 0 } available)
-            {
-                report?.Invoke(Native.Number(handle, "time-pos"));
-                return available;
-            }
+            if (started && stream != null && window is { } remaining && Partial(remaining, out var bufferedLines))
+                return bufferedLines;
             throw new ServiceException("读取字幕超时，请改用外挂文字字幕。");
         }
         finally

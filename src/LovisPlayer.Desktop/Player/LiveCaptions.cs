@@ -149,7 +149,6 @@ internal sealed partial class PlayerWindow
 
     private void ReportSpeechTranslation(string text, bool failed)
     {
-        if (failed) _app.Log.Write(DiagnosticEvent.SpeechTranslationError, _loadId, position: State.Position);
         if (failed)
         {
             // Leave recognition running. The switch now accurately reflects that

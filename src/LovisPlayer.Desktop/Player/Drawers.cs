@@ -465,8 +465,12 @@ internal sealed partial class PlayerWindow
                     media.ParallelCompleted > 0 ? $"上限 {media.PlaybackThreads} · 并发峰值 {media.ParallelPeak}" :
                     $"上限 {media.PlaybackThreads} · 正在读取首段");
             }
-            Line("预读数据", Format.Join($"{state.Cache.Seconds:0.0} 秒",
-                $"{state.Cache.Bytes / 1048576d:0.#} / {Settings.CacheLimitMiB} MiB"));
+            var disk = _session?.Buffer?.Disk;
+            bool onDisk = disk?.Available == true;
+            var storage = onDisk ? "磁盘" : disk?.Failed == true ? "磁盘不可用 · 内存" : "内存";
+            long budget = onDisk ? disk!.CapacityBytes / 1048576 : Settings.DiskCache ? VideoCachePolicy.DecoderQueueMiB : Settings.CacheLimitMiB;
+            Line("预读数据", Format.Join(storage, $"{state.Cache.Seconds:0.0} 秒",
+                $"{state.Cache.Bytes / 1048576d:0.#} / {budget} MiB"));
             if (Settings.PreloadNextEpisode && Entry is { Source.Kind: SourceKind.Emby, Media.IsEpisode: true })
                 Line("下一集预载", _preload?.Description ?? (_index + 1 >= _items.Count ? "暂无下一集" : "播放至 80% 后开始"));
         }

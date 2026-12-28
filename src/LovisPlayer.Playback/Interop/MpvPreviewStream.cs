@@ -38,15 +38,19 @@ internal static partial class MpvNative
         public ReadOnlyStream(PreviewInput input, CancellationToken ct)
             : this(input.Length, (offset, _) => input.ReadAsync(offset, ct).AsTask().GetAwaiter().GetResult(), ct) { }
 
-        public ReadOnlyStream(PlaybackBytes bytes, CancellationToken ct)
-            : this(bytes.Length, FromPlayback(bytes), ct) { }
+        public ReadOnlyStream(PlaybackBytes bytes, CancellationToken ct, Func<long, bool>? waitForPage = null)
+            : this(bytes.Length, FromPlayback(bytes, waitForPage), ct) { }
 
-        private static Func<long, int, ArraySegment<byte>> FromPlayback(PlaybackBytes bytes)
+        private static Func<long, int, ArraySegment<byte>> FromPlayback(PlaybackBytes bytes, Func<long, bool>? waitForPage)
         {
             var scratch = new byte[64 * 1024];
             return (offset, size) =>
             {
-                int count = bytes.Copy(offset, scratch.AsSpan(0, Math.Min(size, scratch.Length)));
+                var target = scratch.AsSpan(0, Math.Min(size, scratch.Length));
+                int count = bytes.Copy(offset, target);
+                // Only the disk frontier probe can wait for a growing page.
+                // Speech and subtitle extraction still fail fast at a hole.
+                if (count == 0 && waitForPage?.Invoke(offset) == true) count = bytes.Copy(offset, target);
                 return new ArraySegment<byte>(scratch, 0, count);
             };
         }

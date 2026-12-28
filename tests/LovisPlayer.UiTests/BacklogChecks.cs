@@ -18,6 +18,7 @@ internal static partial class Program
             const int mib = 1024 * 1024, total = 64 * mib, size = 65536;
             using var app = new PlayerServices(root.FullName);
             app.Settings.Player.BufferMb = 48;
+            app.Settings.Player.DiskCache = false;
             app.Settings.KeepHistory = app.Settings.ReportProgress = false;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             await using var session = new MediaSession(app, new PlayItem("Remote buffer", url) { IsTest = true });
@@ -43,7 +44,8 @@ internal static partial class Program
                 raw.Contains(total) || raw.Copy(total, block) != 0 || raw.StoredBytes > 64L * mib)
                 throw new TestFailure("Evicted page or sparse coverage changed.");
             Console.WriteLine($"  Relay {total / mib} MiB, raw {raw.StoredBytes / (double)mib:F2} MiB, overflow {raw.SpilledBytes / (double)mib:F2} MiB.");
-            raw.TrackExtraction(0, 1, 1);
+            raw.TrackExtraction(0, 1, 0);
+            raw.TrackExtraction(0, 20, 20);
             while (raw.Contains(offset)) await Task.Delay(25, deadline.Token);
             await session.DisposeAsync();
             if (raw.Length != 0 || raw.StoredBytes != 0 || raw.Contains(total - 1))

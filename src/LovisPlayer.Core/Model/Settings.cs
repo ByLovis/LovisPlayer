@@ -101,6 +101,7 @@ public sealed class PlaybackOptions
     public int PeakNits { get; set; }
     public string ToneMapping { get; set; } = "auto";
     public int BufferMb { get; set; } = VideoCachePolicy.DefaultMiB;
+    public bool DiskCache { get; set; } = true;
     [JsonIgnore] public int CacheLimitMiB => Math.Clamp(BufferMb, 16, VideoCachePolicy.MaxMiB);
     public int SeekSeconds { get; set; } = 10;
     public SkipMode Skip { get; set => field = Enum.IsDefined(value) ? value : SkipMode.Prompt; }

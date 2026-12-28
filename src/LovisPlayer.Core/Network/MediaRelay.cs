@@ -236,6 +236,23 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 deadline.CancelAfter(TimeSpan.FromSeconds(30));
                 disconnect = WatchDisconnectAsync(stream, deadline);
                 if (link != null) file = link.Current;
+                if (entry.Capture is { } owner && await TryCachedAsync(owner, input, deadline.Token).ConfigureAwait(false) is { } cached)
+                {
+                    sent = true;
+                    try { await ServeCachedAsync(entry, input, cached, stream, deadline).ConfigureAwait(false); }
+                    finally { owner.Writer.Release(); }
+                    return;
+                }
+                var promoted = Volatile.Read(ref _prefix);
+                if (promoted?.IsPromoted(input, entry.Capture?.Disk) != true) promoted = null;
+                if (promoted is { Invalidated: true })
+                {
+                    // This preloaded registration is no longer usable. Let the
+                    // player request one fresh ticket instead of retrying it.
+                    sent = true;
+                    await FailAsync(stream, 410, deadline.Token).ConfigureAwait(false);
+                    return;
+                }
                 if (!subtitle && Volatile.Read(ref _prefix) is { } prefix && prefix.Match(input) is { } hit)
                 {
                     // Large hits can start playback before the first upstream byte. Defer the
@@ -269,6 +286,8 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 info?.Record(code);
                 if (!response.IsSuccessStatusCode)
                 {
+                    // A seek can skip over the promoted prefix entirely.
+                    if (!input.Head && code is 401 or 403 or 404 or 410) promoted?.Invalidate();
                     if (!subtitle) Volatile.Write(ref _lastError, code);
                     sent = true;
                     await FailAsync(stream, code, deadline.Token, response.Content.Headers.ContentRange).ConfigureAwait(false);
@@ -374,21 +393,40 @@ public sealed partial class MediaRelay : IAsyncDisposable
         private readonly Lock _gate = new();
         private MediaRange? _source;
         private bool _disabled;
+        internal PlaybackDisk? Disk => bytes.Disk;
+        internal readonly SemaphoreSlim Writer = new(1, 1);
+        internal DiskSource? Cached { get; private set; }
+
+        internal bool Bind(DiskSource source)
+        {
+            lock (_gate)
+            {
+                if (!Accept(source.Range)) return false;
+                Cached = source;
+                return true;
+            }
+        }
 
         // Concurrent seeks can leave a previous response in flight. If the
         // representation changes, stop sharing rather than splice two versions.
+        private bool Accept(MediaRange range)
+        {
+            if (_disabled) return false;
+            if (_source is { } source && !source.Matches(range))
+            {
+                _disabled = true;
+                bytes.Clear();
+                return false;
+            }
+            _source = range;
+            return true;
+        }
+
         public void Store(MediaRange range, long offset, ReadOnlySpan<byte> data)
         {
             lock (_gate)
             {
-                if (_disabled) return;
-                if (_source is { } source && !source.Matches(range))
-                {
-                    _disabled = true;
-                    bytes.Clear();
-                    return;
-                }
-                _source = range;
+                if (!Accept(range)) return;
                 try { bytes.Store(offset, range.Total, data); }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {
@@ -400,7 +438,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
         }
     }
 
-    private async Task<bool> ForwardBodyAsync(HttpResponseMessage response, NetworkStream stream, bool subtitle,
+    private async Task<bool> ForwardBodyAsync(HttpResponseMessage response, Destination stream, bool subtitle,
         CancellationTokenSource deadline, PlaybackCapture? capture, MediaRange? range, long remaining = long.MaxValue)
     {
         // A paused decoder can exert back-pressure indefinitely. Only upstream reads have an idle timeout.
@@ -408,7 +446,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
         return await ForwardStreamAsync(source, stream, subtitle, deadline, capture, range, remaining).ConfigureAwait(false);
     }
 
-    private async Task<bool> ForwardStreamAsync(Stream source, NetworkStream stream, bool subtitle,
+    private async Task<bool> ForwardStreamAsync(Stream source, Destination stream, bool subtitle,
         CancellationTokenSource deadline, PlaybackCapture? capture, MediaRange? range, long remaining)
     {
         long offset = range?.First ?? 0;
@@ -425,7 +463,6 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 if (!subtitle) Interlocked.Add(ref _mediaReceived, read);
                 deadline.CancelAfter(Timeout.InfiniteTimeSpan);
                 await stream.WriteAsync(buffer.AsMemory(0, read), deadline.Token).ConfigureAwait(false);
-                Interlocked.Add(ref _bytes, read);
                 if (capture != null && range is { } part)
                 {
                     if (read > part.Last + 1 - offset) { range = null; continue; }
@@ -625,6 +662,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
         Interlocked.Exchange(ref _prefix, null)?.Dispose();
         lock (_files)
         {
+            foreach (var entry in _files.Values) entry.Capture?.Disk?.Dispose();
             _files.Clear();
             _derived.Clear();
             _recent.Clear();

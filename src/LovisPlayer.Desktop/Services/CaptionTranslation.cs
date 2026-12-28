@@ -114,8 +114,9 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
         _windows.Clear();
     }
 
-    private void Fail(string reason)
+    private void Fail(string reason, Exception? error = null)
     {
+        log?.Write(DiagnosticEvent.SpeechTranslationError, loadId, position: _positionMs / 1000d, error: error);
         _failed = true;
         status(reason + " 已暂停翻译，请重新开启。", true);
     }
@@ -157,7 +158,7 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
             if (slices.Count == 0) return;
             int Position() => _reading < 0 ? 0 : Volatile.Read(ref _positionMs);
             await _session.TranslateAsync([.. cues], Position, Publish, token,
-                TimeSpan.FromSeconds(_reading < 0 ? 4 : slices.Count > 1 ? 30 : CaptionCache.WindowSeconds));
+                _reading < 0 ? TimeSpan.FromSeconds(4) : null);
 
             async Task Publish(string[] text, int done, bool partial)
             {
@@ -213,7 +214,7 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
                 ServiceException => error.Message,
                 OperationCanceledException or TimeoutException => "翻译服务响应超时。",
                 _ => "无法翻译识别字幕，请检查接口配置与网络。"
-            });
+            }, error);
         }
         finally
         {

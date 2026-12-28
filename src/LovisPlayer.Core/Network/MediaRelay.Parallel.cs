@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 
 namespace LovisPlayer.Core;
 
@@ -37,8 +36,8 @@ public sealed partial class MediaRelay
         return null;
     }
 
-    private async Task ForwardPlaybackAsync(FileEntry entry, HttpResponseMessage response, MediaRange? range,
-        NetworkStream output, CancellationTokenSource lifetime)
+    private async Task ForwardProducerAsync(FileEntry entry, HttpResponseMessage response, MediaRange? range,
+        Destination output, CancellationTokenSource lifetime)
     {
         // During a seek the previous socket may still be retiring its requests.
         // Wait briefly for its slot without blocking independent small index reads.
@@ -75,7 +74,7 @@ public sealed partial class MediaRelay
     // The original GET remains usable until the first independent range is
     // verified. Unsupported servers can continue it without a new seek or URL.
     private async Task ForwardParallelAsync(FileEntry entry, HttpResponseMessage original, MediaRange file,
-        RangeConditionHeaderValue? validator, NetworkStream output, CancellationTokenSource lifetime)
+        RangeConditionHeaderValue? validator, Destination output, CancellationTokenSource lifetime)
     {
         var ct = lifetime.Token;
         using var batch = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -139,7 +138,6 @@ public sealed partial class MediaRelay
                 while (queue.Count + 1 < entry.Threads && scheduled <= file.Last && !ParallelFallback) Schedule();
                 if (part.Offset != offset) throw new InvalidDataException("视频分段顺序异常。");
                 await output.WriteAsync(part.Data.AsMemory(0, part.Length), ct).ConfigureAwait(false);
-                Interlocked.Add(ref _bytes, part.Length);
                 entry.Capture?.Store(file, offset, part.Data.AsSpan(0, part.Length));
                 offset += part.Length;
                 Interlocked.Increment(ref _parallelCompleted);
@@ -219,7 +217,7 @@ public sealed partial class MediaRelay
     // next uncommitted byte of the same representation. Otherwise close this
     // response and let the player's next normal request use the serial path.
     private async Task ResumeSingleAsync(FileEntry entry, MediaRange file, long offset, RangeConditionHeaderValue? validator,
-        NetworkStream output, CancellationTokenSource lifetime)
+        Destination output, CancellationTokenSource lifetime)
     {
         if (offset > file.Last) return;
         lifetime.CancelAfter(TimeSpan.FromSeconds(30));

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using LovisPlayer.Desktop;
@@ -16,17 +18,17 @@ internal static partial class Program
         try
         {
             var fresh = new SettingsStore(root.FullName);
-            if (fresh.LoadWarning != null || fresh.Value.Player is not { BufferMb: 256, PreloadNextEpisode: false })
+            if (fresh.LoadWarning != null || fresh.Value.Player is not { BufferMb: 256, DiskCache: true, PreloadNextEpisode: false })
                 throw new TestFailure("Unexpected cache or preloading defaults.");
 
-            // Write the old numeric field through the normal encrypted profile path.
+            // Old profiles have a numeric limit and no disk preference.
             foreach (var (oldSize, expected) in new[] { (192, 256), (1024, 1024) })
             {
-                var old = new SettingsStore(root.FullName);
-                old.Value.Player.BufferMb = oldSize;
-                old.Save();
+                var data = JsonSerializer.SerializeToUtf8Bytes(new { Player = new { BufferMb = oldSize } });
+                File.WriteAllBytes(Path.Combine(root.FullName, "profile.bin"),
+                    ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser));
                 var restored = new SettingsStore(root.FullName);
-                if (restored.LoadWarning != null || restored.Value.Player.BufferMb != expected)
+                if (restored.LoadWarning != null || restored.Value.Player.BufferMb != expected || !restored.Value.Player.DiskCache)
                     throw new TestFailure($"Failed to migrate {oldSize} MiB to {expected} MiB.");
             }
 
@@ -43,11 +45,22 @@ internal static partial class Program
                     await ClickAsync(shell, "设置");
                     await InvokeAsync(shell, FindButtons(shell.Page, "播放").Single());
                     var limit = Descendants<ComboBox>(shell.Page).Single(c => AutomationProperties.GetName(c) == "读取缓存上限");
+                    var disk = Descendants<CheckBox>(shell.Page).Single(c => AutomationProperties.GetName(c) == "优先使用磁盘缓存");
                     var preload = Descendants<CheckBox>(shell.Page).Single(c => AutomationProperties.GetName(c) == "预载下一集");
                     if (!OffscreenSheets.Hidden(shell) || app.Store.LoadWarning != null ||
+                        !disk.IsVisible || !disk.IsEnabled || disk.IsChecked != (initial == 1024) ||
                         !limit.IsVisible || !limit.IsEnabled || limit.SelectedIndex != Array.IndexOf(tiers, initial) ||
                         !limit.Items.Cast<string>().SequenceEqual(tiers.Select(n => $"{n} MiB")) || preload.IsChecked != false)
                         throw new TestFailure($"Unexpected cache choices or restored selection at {initial} MiB.");
+                    // Disable on the first pass, then re-enable after reopening the shell.
+                    bool enabled = initial == 8192;
+                    disk.IsChecked = enabled;
+                    await Idle(shell);
+                    var toggled = new SettingsStore(root.FullName);
+                    if (toggled.LoadWarning != null || toggled.Value.Player.DiskCache != enabled ||
+                        app.Settings.Player.DiskCache != enabled || toggled.Value.Player.BufferMb != initial ||
+                        toggled.Value.Player.PreloadNextEpisode || preload.IsChecked != false)
+                        throw new TestFailure("Disk cache preference did not persist independently of the limit and preload.");
                     if (initial == 8192) continue;
 
                     for (int i = 0; i < tiers.Length; i++)
@@ -58,8 +71,9 @@ internal static partial class Program
                         var saved = new SettingsStore(root.FullName);
                         var options = saved.Value.Player;
                         if (saved.LoadWarning != null || app.Settings.Player.BufferMb != mib || options.BufferMb != mib ||
-                            options.CacheLimitMiB != mib || options.PreloadNextEpisode || preload.IsChecked != false)
-                            throw new TestFailure($"Selecting {mib} MiB failed to persist or changed preloading.");
+                            options.CacheLimitMiB != mib || options.DiskCache || disk.IsChecked != false ||
+                            options.PreloadNextEpisode || preload.IsChecked != false)
+                            throw new TestFailure($"Selecting {mib} MiB failed to persist or changed cache preferences.");
 
                         // No loadfile command. Read the native option in bytes, including values above Int32.MaxValue.
                         await using var engine = new MpvPlayer(0, options);
@@ -72,7 +86,7 @@ internal static partial class Program
                 }
                 finally { shell.Close(); }
             }
-            Console.WriteLine("PASS  Cache preferences, profile migration and all six native mpv byte limits.");
+            Console.WriteLine("PASS  Disk cache toggle, legacy profile defaults, restart and all six native mpv byte limits.");
         }
         finally { root.Delete(recursive: true); }
     }

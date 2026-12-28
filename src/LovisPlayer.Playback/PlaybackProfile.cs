@@ -34,9 +34,11 @@ internal sealed record PlaybackProfile
         _settings["sub-ass-override"] = options.PlainTextAss ? "strip" : "scale";
         // mpv parses MiB as int64. Keep the unit here so a 2–8 GiB budget never passes
         // through a 32-bit byte count. Both queues grow only as packets arrive.
-        int forwardMiB = options.CacheLimitMiB;
+        // In disk mode the relay owns the whole configured read-ahead. Keep
+        // only a small native packet queue for decoding and device latency.
+        int forwardMiB = options.DiskCache ? VideoCachePolicy.DecoderQueueMiB : options.CacheLimitMiB;
         _settings["demuxer-max-bytes"] = FormattableString.Invariant($"{forwardMiB}MiB");
-        _settings["demuxer-max-back-bytes"] = FormattableString.Invariant($"{Math.Clamp(forwardMiB / 4, 8, 128)}MiB");
+        _settings["demuxer-max-back-bytes"] = FormattableString.Invariant($"{Math.Clamp(forwardMiB / 4, 4, 128)}MiB");
         _settings["audio-spdif"] = options.Passthrough && !headless ? "ac3,eac3,dts,dts-hd,truehd" : "";
         _settings["tone-mapping"] = options.ToneMapping switch
         {

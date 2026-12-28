@@ -53,7 +53,7 @@ internal sealed partial class PlayerWindow : Window
     private PlaybackOptions Settings => _app.Settings.Player;
     private DanmakuOptions Comments => _app.Settings.Danmaku;
     internal bool VideoGlassCooling => _videoGlass?.Cooling == true;
-    internal PlaybackSnapshot State => _mpv?.Snapshot ?? new();
+    internal PlaybackSnapshot State => _mpv?.Snapshot is { } state ? _session?.WithDiskCache(state) ?? state : new();
     private PlayItem Entry => _items[_index];
     private double Now => _clock.Elapsed.TotalSeconds;
     private MpvPlayer Engine => _mpv ?? throw new OperationCanceledException();
@@ -790,6 +790,7 @@ internal sealed partial class PlayerWindow : Window
             if (_networkRate != null) UpdateNetworkSpeed(_session, default);
             return;
         }
+        _session.UpdateDiskClock(_mpv.Snapshot);
         var state = State;
         _videoGlass?.Sync(state.LoadId == _loadId ? state : null, WindowState != WindowState.Minimized);
         if (!state.Loaded || state.LoadId != _loadId) return;

@@ -84,13 +84,62 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     internal bool HasPlaybackBuffer => _playbackBytes is { Length: > 0 };
     internal BufferedAudio? AudioBuffer { get; private set; }
     internal BufferedSubtitles BufferedSubtitles { get; } = new(app.Log);
+    internal DiskBufferClock? DiskClock { get; private set; }
+    private PlaybackSnapshot? _sample, _withDisk;
+    private long _diskLoad, _diskRestart, _diskGeneration;
+    private DiagnosticEvent? _lastDiskStatus;
 
     private PlaybackBytes NewBuffer()
     {
         _playbackBytes = new(Math.Clamp(app.Settings.Player.CacheLimitMiB + 16, 32, 96),
-            app.Settings.Player.CacheLimitMiB);
+            app.Settings.Player.CacheLimitMiB, app.Settings.Player.DiskCache);
+        if (_playbackBytes.Disk != null) DiskClock = new(_playbackBytes);
         AudioBuffer = new(_playbackBytes, app.Log);
         return _playbackBytes;
+    }
+
+    internal void UpdateDiskClock(PlaybackSnapshot native)
+    {
+        if (DiskClock == null || Buffer?.Disk is not { } disk) return;
+        _sample = _withDisk = null;
+        _diskLoad = native.LoadId;
+        _diskRestart = native.RestartCount;
+        _diskGeneration = disk.Generation;
+        if (native.Started && !native.Seeking)
+        {
+            var status = disk.Available ? DiagnosticEvent.DiskCacheActive :
+                disk.Failed ? DiagnosticEvent.DiskCacheFailed : DiagnosticEvent.DiskCacheUnavailable;
+            if (_lastDiskStatus != status)
+            {
+                app.Log.Write(status, native.LoadId);
+                _lastDiskStatus = status;
+            }
+        }
+        DiskClock.Update(native);
+    }
+
+    // Keep the engine's starvation flags and its native queue independent
+    // from the relay's read-ahead. Never substitute an estimated bitrate.
+    internal PlaybackSnapshot WithDiskCache(PlaybackSnapshot native)
+    {
+        if (DiskClock == null || Buffer?.Disk is not { Available: true } disk ||
+            native.Seeking || native.LoadId != _diskLoad || native.RestartCount != _diskRestart ||
+            disk.Generation != _diskGeneration) return native;
+        if (ReferenceEquals(_sample, native) && _withDisk != null) return _withDisk;
+        double end = Math.Max(native.Cache.BufferedUntil(native.Position, native.Duration) ?? native.Position,
+            DiskClock.ThroughSeconds);
+        bool eof = native.Cache.Eof || disk.Written >= disk.Length && end >= native.Duration - .5;
+        _sample = native;
+        return _withDisk = native with
+        {
+            Cache = native.Cache with
+            {
+                Bytes = disk.ForwardBytes,
+                Seconds = Math.Max(0, end - native.Position),
+                End = end,
+                Eof = eof
+            }
+        };
     }
 
     // Runs even when playback is paused or no model is loaded. Only prepare
@@ -478,12 +527,15 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         var relay = _relay;
         _relay = null;
         BufferedSubtitles.Dispose();
+        var probe = DiskClock?.StopAsync() ?? Task.CompletedTask;
+        DiskClock = null;
+        _sample = _withDisk = null;
         var audio = AudioBuffer?.StopAsync() ?? Task.CompletedTask;
         AudioBuffer = null;
         var storage = _playbackBytes?.CloseAsync() ?? Task.CompletedTask;
         _playbackBytes = null;
         var report = CompleteAsync(finished);
-        return (Task.WhenAll(relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, audio, storage), report);
+        return (Task.WhenAll(relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, audio, storage, probe), report);
     }
 
     public ValueTask DisposeAsync()

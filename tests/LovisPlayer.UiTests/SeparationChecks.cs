@@ -88,33 +88,7 @@ internal static partial class Program
             while (true)
             {
                 await Task.Delay(500);
-                double text = 0, recognized = start;
-                var speech = new Dictionary<int, int>();
-                var translated = new Dictionary<int, int>();
-                foreach (var row in await DiagnosticLogChecks.ReadLiveAsync(log))
-                {
-                    string? kind = row.GetProperty("event").GetString();
-                    if (kind is "SpeechTranslationError" or "SpeechError" or "TranslationError")
-                        throw new TestFailure("A live model failed during the full-window check.");
-                    if (!row.TryGetProperty("position", out var pos)) continue;
-                    double at = pos.GetDouble();
-                    int index = (int)(at / CaptionCache.WindowSeconds);
-                    switch (kind)
-                    {
-                        case "TranslationWindowReady":
-                            text = Math.Max(text, at + row.GetProperty("duration").GetDouble());
-                            break;
-                        case "SpeechRecognized":
-                            if (at > recognized + .2) throw new TestFailure("Hole in speech coverage.");
-                            recognized = Math.Max(recognized, at + row.GetProperty("duration").GetDouble());
-                            speech[index] = row.GetProperty("count").GetInt32();
-                            break;
-                        case "SpeechTranslated":
-                            translated[index] = row.GetProperty("count").GetInt32();
-                            break;
-                    }
-                }
-                int pending = speech.Count(pair => translated.GetValueOrDefault(pair.Key) != pair.Value);
+                var (text, recognized, speech, translated, pending) = await ReadCoverageAsync(log, start);
                 if (!Active() || !player.State.Paused || Network() != bytes || calls.Sent > 55 ||
                     timer.Elapsed.TotalSeconds > 300 || recognized > boundary + .2 || Math.Abs(End() - boundary) > .2)
                     throw new TestFailure("Unexpected media reads, changed boundary, timeout or request budget exceeded.");

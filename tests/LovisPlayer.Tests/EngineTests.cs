@@ -58,6 +58,7 @@ internal static partial class EngineTests
             Speed = double.NaN,
             Volume = 200,
             BufferMb = -1,
+            DiskCache = false,
             PeakNits = 50000,
             SubtitlePosition = -2,
             SecondarySubtitlePosition = 150

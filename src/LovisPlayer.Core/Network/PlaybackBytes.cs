@@ -3,7 +3,7 @@ using System.Numerics;
 namespace LovisPlayer.Core;
 
 /// <summary>One playback resource. Copy reads only bytes already delivered by the relay.</summary>
-public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
+public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0, bool preferDisk = false)
 {
     private const int MiB = 1024 * 1024;
     private const int PageSize = 64 * 1024;
@@ -12,7 +12,7 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
     // 64 KiB for data, 8 KiB for exact coverage, 1 KiB reserved for indexing.
     private const int PageCost = 73 * 1024;
     private const int MaxPages = MaxMiB * MiB / PageCost;
-    private int _limit = Math.Clamp(capacityMiB, 0, MaxMiB) * MiB / PageCost;
+    private int _limit = Math.Clamp(capacityMiB, 0, preferDisk ? 12 : MaxMiB) * MiB / PageCost;
     private long _forwardPages;
     private readonly Lock _gate = new();
     private readonly Dictionary<long, LinkedListNode<Page>> _pages = [];
@@ -28,12 +28,17 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
     public long Length { get { lock (_gate) return _length; } }
     public long StoredBytes { get { lock (_gate) return (long)_pages.Count * PageCost; } }
     public long SpilledBytes { get { lock (_gate) return _backlog?.Written ?? 0; } }
+    public PlaybackDisk? Disk { get; } = preferDisk && readAheadMiB > 0 ? new(readAheadMiB) : null;
+    public bool DiskActive => Disk?.Available == true;
+    public long DiskWrittenUntil => Disk?.Written ?? 0;
+    public long DiskReadUntil => Disk?.Consumed ?? 0;
 
     // An engine timestamp is observed a little after its bytes leave the
     // relay. Only retire overflow behind BOTH readers, leaving seek/preroll
     // room. Never infer media time from the file's average bitrate.
     public void TrackExtraction(double position, double end, double through)
     {
+        if (Disk != null) return;
         lock (_gate)
         {
             if (_closed || _backlogLimit == 0) return;
@@ -60,7 +65,9 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
                 _lastOffset = offset;
             }
             double done = Math.Max(position, Math.Min(end, through));
-            while (_checkpoints.TryPeek(out var point) && point.End <= done + .001)
+            // An MKV seek may reopen a previous cluster. A fixed byte margin
+            // alone is too short for high bitrate tracks and subtitle overlap.
+            while (_checkpoints.TryPeek(out var point) && point.End <= done - 10)
             {
                 _releaseBefore = Math.Max(0, point.Offset - 16 * MiB / PageSize);
                 _checkpoints.Dequeue();
@@ -86,6 +93,9 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
     // A seek or a draining buffer must not shrink the high-water mark.
     public void ConfigureForward(long bytes)
     {
+        // A server can decline byte ranges. In that case the native queue
+        // is small but we still need matching pages for the track readers.
+        if (DiskActive) return;
         bytes = Math.Max(0, bytes);
         long forward = Math.Min(bytes, MaxMiB * MiB);
         int target = (int)Math.Min(MaxPages, (forward + forward / 4 + 24 * MiB) / PageCost);
@@ -102,8 +112,12 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
     public bool Contains(long offset)
     {
         lock (_gate)
-            return offset >= 0 && offset < _length && (_pages.TryGetValue(offset / PageSize, out var node) &&
-                node.Value.Contains((int)(offset % PageSize)) || _backlog?.Contains(offset / PageSize) == true);
+        {
+            if (offset < 0 || offset >= _length) return false;
+            if (_pages.TryGetValue(offset / PageSize, out var node) &&
+                node.Value.Contains((int)(offset % PageSize)) || _backlog?.Contains(offset / PageSize) == true) return true;
+        }
+        return Disk?.Contains(offset) == true;
     }
 
     public void Store(long offset, long total, ReadOnlySpan<byte> data)
@@ -124,6 +138,11 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
             _discontinuous |= probe;
             _next = offset + data.Length;
         }
+
+        // Keep container headers, tail indexes and short disjoint probes.
+        // The large sequential range already has a random-access backing.
+        if (DiskActive && !probe && offset >= 2 * MiB && offset + data.Length < total - 2 * MiB &&
+            Disk!.Contains(offset) && Disk.Contains(offset + data.Length - 1)) return;
 
         // Keep the lock short even for a large preloaded range. A concurrent
         // reset must not let a partial write reappear on the new resource.
@@ -164,12 +183,13 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
             backlog = _backlog;
         }
         // Disk I/O only on a decoder thread, never under the relay lock.
-        return backlog?.Read(offset, destination) ?? 0;
+        return DiskActive ? Disk!.Copy(offset, destination) : backlog?.Read(offset, destination) ?? 0;
     }
 
     public void Clear()
     {
         lock (_gate) Reset();
+        Disk?.Invalidate();
     }
 
     public Task CloseAsync()
@@ -179,7 +199,7 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
             _closed = true;
             var completion = _backlog?.Completion ?? Task.CompletedTask;
             Reset();
-            return completion;
+            return Disk == null ? completion : Task.WhenAll(completion, Task.Run(Disk.Dispose));
         }
     }
 

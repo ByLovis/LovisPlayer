@@ -228,7 +228,14 @@ internal static class LivePikPakTests
         await using var media = new MediaSession(app, item);
         await media.PrepareAsync(ct, playbackThreads: threads);
         if (media.PlaybackThreads != threads || !new Uri(media.Address).IsLoopback) throw new InvalidDataException();
-        await using var player = new MpvPlayer(0, new() { Mute = true, Volume = 0, Subtitles = false, BufferMb = 32 });
+        await using var player = new MpvPlayer(0, new()
+        {
+            Mute = true,
+            Volume = 0,
+            Subtitles = false,
+            BufferMb = 32,
+            DiskCache = app.Settings.Player.DiskCache
+        });
         int ended = 0;
         player.Ended += _ => Interlocked.Exchange(ref ended, 1);
         var timer = Stopwatch.StartNew();

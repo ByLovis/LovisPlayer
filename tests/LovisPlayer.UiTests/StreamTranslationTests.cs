@@ -64,7 +64,7 @@ internal static partial class Program
             };
             var calls = new LiveCalls(limit);
             using var app = new PlayerServices(root.FullName, translationHttp: new(calls));
-            app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false };
+            app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false, DiskCache = false };
             if (mode == "--cache-limit") app.Settings.Player.BufferMb = at;
             else if (separation) app.Settings.Player.BufferMb = 8192;
             else if (mode != "--wide-buffer") app.Settings.Player.BufferMb = mode == "--speech-ahead" ? 64 : 32;

@@ -10,7 +10,19 @@ namespace LovisPlayer.Desktop.Services;
 internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
 {
     private const int WindowMs = 90_000;
-    private readonly record struct Section(int Start, int End, int WaitAt = -1, long Missing = -1, bool Retried = false);
+    private readonly record struct Section(int Start, int End, int WaitAt = -1, long Missing = -1,
+        int Attempts = 0, long RetryAt = 0, long Written = 0)
+    {
+        internal bool Ready(PlaybackBytes bytes, int position, int boundary, long now, long lastGrowth)
+        {
+            if (WaitAt < 0 || End > boundary || now < RetryAt) return false;
+            // A missing index probe need not be the page that stopped decoding.
+            // Moving into a gap also changes the cluster needed for the retry.
+            return Missing >= 0 && bytes.Contains(Missing) || bytes.DiskWrittenUntil > Written ||
+                position >= Start + 1_000 || boundary - WaitAt >= 5_000 ||
+                Attempts <= 2 && now - lastGrowth >= 750;
+        }
+    }
 
     // Sorted, non-overlapping sections. Adjacent successful reads collapse to one
     // interval. A hole must neither count as coverage nor stall later extraction.
@@ -78,7 +90,8 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
         if (_job == null && _boundary > _position)
         {
             int start = _position, end = _boundary, index = 0;
-            bool retry = false;
+            int attempts = 0;
+            long now = Environment.TickCount64;
             for (; index < _sections.Count; index++)
             {
                 var section = _sections[index];
@@ -88,10 +101,9 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
                     end = Math.Min(section.Start, end);
                     break;
                 }
-                if (section.WaitAt >= 0 && section.End <= end && (section.Missing >= 0 && bytes.Contains(section.Missing) ||
-                    !section.Retried && _boundary - section.WaitAt >= 6_000))
+                if (section.Ready(bytes, _position, _boundary, now, _lastGrowth))
                 {
-                    retry = true;
+                    attempts = section.Attempts;
                     end = section.End;
                     break;
                 }
@@ -101,22 +113,26 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
             // Coalesce moving edges. Once the queue settles (also on pause),
             // extract the final fraction, even when smaller than a second.
             int step = start - _position > 8_000 ? 12_000 : 3_000;
-            if (end <= start || !retry && end - start < step && end == _boundary &&
-                Environment.TickCount64 - _lastGrowth < 700) return;
+            if (end <= start || attempts == 0 && end - start < step && end == _boundary &&
+                now - _lastGrowth < 700) return;
             end = (int)Math.Min(end, (long)start + WindowMs);
             _job = new();
-            _ = ScanAsync(_job, bytes, state.LoadId, track, index, start, end, retry);
+            _ = ScanAsync(_job, bytes, state.LoadId, track, index, start, end, attempts);
         }
     }
 
     private async Task ScanAsync(CancellationTokenSource job, PlaybackBytes bytes, long load, PlaybackTrack track,
-        int index, int start, int end, bool retry)
+        int index, int start, int end, int attempts)
     {
         // The preceding packet can have an inferred end. Revisit only that small
         // overlap, and keep the original timestamp for cues crossing the edge.
-        int from = Math.Max(_position, start - 2_000);
-        double offset = from / 1000d, seconds = (end - from) / 1000d;
+        int from = attempts > 0 ? start : Math.Max(_position, start - 2_000);
+        // Retry without the preceding cluster that may already have rolled
+        // out. Give very short gaps enough audio clock to prove their end.
+        int stop = attempts == 0 ? end : (int)Math.Min(_boundary, (long)end + 2_000);
+        double offset = from / 1000d, seconds = (stop - from) / 1000d;
         long began = Environment.TickCount64;
+        long written = bytes.DiskWrittenUntil;
         var token = job.Token;
         BufferedSubtitleWindow result = default;
         Exception? failure = null;
@@ -134,12 +150,12 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
         // Resume on the player dispatcher. A seek, track switch or close cancels
         // this token before invalidating the saved section index, even on errors.
         if (token.IsCancellationRequested || _disposed || bytes.Length <= 0) return;
-        int through = start;
+        int through = from;
         long missing = -1;
         if (failure == null)
         {
             Store(result.Cues);
-            through = Math.Clamp(Milliseconds(result.ThroughSeconds), start, end);
+            through = Math.Clamp(Milliseconds(result.ThroughSeconds), from, end);
             missing = result.MissingOffset;
             log.Write(DiagnosticEvent.SubtitleBufferRead, load, track.Id, track.FfmpegIndex,
                 offset, (through - from) / 1000d, result.Cues.Length, elapsedMs: Environment.TickCount64 - began);
@@ -150,18 +166,31 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
             log.Write(DiagnosticEvent.SubtitleBufferWait, load, track.Id, track.FfmpegIndex,
                 offset, seconds, elapsedMs: Environment.TickCount64 - began, error: failure);
         }
-        if (retry) _sections.RemoveAt(index);
+        if (attempts > 0) _sections.RemoveAt(index);
         if (through < end)
         {
-            // One speculative retry after growth. If the needed bytes actually
-            // arrive later, retry then too, without spinning on a bad index.
-            if (retry && missing >= 0 && bytes.Contains(missing)) missing = -1;
-            _sections.Insert(index, new(through, end, _boundary, missing, retry));
+            int delay = 300 << Math.Min(attempts, 5);
+            _sections.Insert(index, new(Math.Max(start, through), end, _boundary, missing,
+                attempts + 1, Environment.TickCount64 + delay, written));
         }
-        if (through <= start) return;
-        if (index > 0 && _sections[index - 1] is { WaitAt: < 0 } before && before.End == start)
+        if (through <= from || through < start) return;
+        // The overlap of a successful later scan can itself close a gap.
+        // Credit only the interval the decoder actually traversed.
+        start = from;
+        while (index > 0)
         {
-            start = before.Start;
+            var before = _sections[index - 1];
+            if (before.End < start || before.WaitAt >= 0 && before.End == start) break;
+            if (before.WaitAt >= 0 && before.Start < start)
+            {
+                _sections[index - 1] = before with { End = start };
+                break;
+            }
+            if (before.WaitAt < 0)
+            {
+                start = Math.Min(start, before.Start);
+                through = Math.Max(through, before.End);
+            }
             _sections.RemoveAt(--index);
         }
         if (index < _sections.Count && _sections[index] is { WaitAt: < 0 } after && after.Start == through)
