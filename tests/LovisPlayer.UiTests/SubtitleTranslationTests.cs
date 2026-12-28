@@ -365,7 +365,12 @@ internal static partial class Program
             ShowSpeech();
             var speech = Descendants<TextBlock>(ui.LayerRoot).Single(t => AutomationProperties.GetName(t) == "实时字幕文本");
             Translation().IsChecked = true;
-            await Until(() => Text(ui.DrawerItems, "翻译完成并已缓存"));
+            // Buffered sidecars follow playback. A successful window stays active until the item changes.
+            string Status() => Descendants<TextBlock>(ui.DrawerItems)
+                .Single(t => AutomationProperties.GetName(t) == "翻译状态").Text;
+            await Until(() => Status().Contains("已翻译 · 跟随播放", StringComparison.Ordinal) &&
+                player.State.Tracks.Any(t => t.Selected && t.Translated && t.Secondary),
+                () => $"Buffered PikPak subtitle did not appear. Requests: {model.Calls}. {Status()}");
             Fire(FindButtons(ui.DrawerItems, "实时字幕").Single());
             if (!SpeechTranslation().IsEnabled || SpeechTranslation().IsChecked != false)
                 throw new TestFailure("Translating a sidecar also opted in to speech translation.");
