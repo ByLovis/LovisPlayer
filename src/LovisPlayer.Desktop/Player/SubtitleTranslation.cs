@@ -286,7 +286,7 @@ internal sealed partial class PlayerWindow
             {
                 StatusText("正在读取字幕…");
                 bool embedded = !source.External && session.Ticket?.Transcoding != true;
-                if (embedded && (refresh || _decodedTracks.GetValueOrDefault(source.Id, true)))
+                if (embedded && (session.HasPlaybackBuffer || refresh || _decodedTracks.GetValueOrDefault(source.Id, true)))
                 {
                     _translationWindowed = true;
                     // This follows playback until canceled. Only an unavailable decoder
@@ -300,6 +300,8 @@ internal sealed partial class PlayerWindow
                     ct.ThrowIfCancellationRequested();
                     _translationWindowed = false;
                 }
+                if (embedded && session.HasPlaybackBuffer)
+                    throw new InvalidDataException("无法从已缓冲的数据中提取此轨道，请使用外挂文字字幕或实时字幕。");
                 if (embedded && session is { IsRemote: true, Ticket: null })
                 {
                     if (session.HasPlaybackStore)

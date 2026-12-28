@@ -3,8 +3,8 @@ using LovisPlayer.Playback;
 
 namespace LovisPlayer.Desktop.Services;
 
-// The budget includes the current 12-second segment. Only one short block of
-// audio is shared across adjacent reads. Paid requests are not queued ahead.
+// Unshared media uses a fixed budget. For shared media only the actual
+// playback boundary limits scheduling, independently of the PCM spool.
 internal static class CaptionPrefetch
 {
     public const int MaxAhead = 120 / CaptionCache.WindowSeconds - 1;
@@ -142,11 +142,13 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             // window is still recognized, without waiting for a full 12 seconds.
             bool growing = end < Math.Min(start + Window, _duration) && end - from < 4 &&
                 Environment.TickCount64 - _lastGrowth < 850;
-            bool hole = next == _deferredWindow && next > current && (_missingOffset < 0 ||
+            double required = Math.Max(from, _position);
+            bool prepared = end > required && media?.AudioBuffer?.Covers(audio, required, end - required) == true;
+            bool hole = !prepared && next == _deferredWindow && next > current && (_missingOffset < 0 ||
                 horizon <= _failedThrough + .5 && media?.Buffer?.Contains(_missingOffset) != true);
             if (_waiting || next > current + _ahead || end <= Math.Max(from, _position) + .001 || growing ||
                 Environment.TickCount64 < _retryAfter || hole ||
-                next > current + (_remote ? 0 : CaptionPrefetch.PausedAhead) && Environment.TickCount64 < backgroundAfter)
+                !prepared && next > current + (_remote ? 0 : CaptionPrefetch.PausedAhead) && Environment.TickCount64 < backgroundAfter)
             {
                 await Task.Delay(200, ct);
                 continue;
@@ -165,12 +167,19 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
                 {
                     if (_waiting || next < Current || next > Current + _ahead) continue;
                     double offset = Math.Max(0, from - 2);
+                    double stop = Math.Min(end + 2, horizon);
                     if (_shared)
                     {
-                        if (next == Current && _bufferMisses > 0) offset = Math.Max(from, _position);
+                        // Prefer a complete speech window without its optional
+                        // overlap to a second decode of already-evicted packets.
+                        if (prepared && media?.AudioBuffer is { } pcm)
+                        {
+                            if (!pcm.Covers(audio, offset, end - offset)) offset = required;
+                            if (!pcm.Covers(audio, offset, stop - offset)) stop = end;
+                        }
+                        else if (next == Current && _bufferMisses > 0) offset = Math.Max(from, _position);
                         if (end > _bufferedUntil + .001 || end <= offset + .001) continue;
                     }
-                    double stop = Math.Min(end + 2, horizon);
                     var samples = await SamplesAsync(media, address, offset, stop, token);
                     token.ThrowIfCancellationRequested();
                     if (samples == null) continue; // Never cache a failed read as silence.
@@ -218,7 +227,8 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
         }
         _audioBlock = null;
         int extra = 0;
-        if (_remote && _cache == null && _reading > Current && _readFailures == 0 && _deferredWindow != _reading)
+        if (_remote && media?.AudioBuffer == null && _cache == null && _reading > Current &&
+            _readFailures == 0 && _deferredWindow != _reading)
         {
             while (extra + 1 < CaptionPrefetch.MaxAudioWindows && _reading + extra < Current + _ahead &&
                 !_timeline.Has(_reading + extra + 1) &&

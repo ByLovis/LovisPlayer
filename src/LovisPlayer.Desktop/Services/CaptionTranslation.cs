@@ -9,11 +9,13 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
     string uiLanguage, Action<string, bool> status, CancellationToken ct, DiagnosticLog? log = null, long? loadId = null) : IDisposable
 {
     private sealed record Window(SpeechLine[] Source, string[] Translations);
+    private sealed record Input(int Index, SpeechLine[] Lines);
+    private sealed record Slice(Input Input, CaptionCache? Cache, string[] Prefix, int Offset);
     private readonly TranslationSession _session = new(translator, options, uiLanguage);
     private readonly Dictionary<int, Window> _windows = [];
     private Window? _partial;
     private CancellationTokenSource? _pending;
-    private int _reading, _missed, _positionMs, _current, _capacity = CaptionPrefetch.Capacity;
+    private int _reading, _through, _missed, _positionMs, _current, _capacity = CaptionPrefetch.Capacity;
     private long _backgroundAfter;
     private string? _liveSource, _liveText;
     private bool _failed, _disposed;
@@ -42,7 +44,7 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
         _capacity = Math.Max(CaptionPrefetch.Capacity, ahead + 2);
         if (_pending != null)
         {
-            if (_reading >= current - 1 && _reading <= current + Math.Max(ahead, CaptionPrefetch.MaxAhead)) return;
+            if (_through >= current - 1 && _reading <= current + Math.Max(ahead, CaptionPrefetch.MaxAhead)) return;
             Pause();
         }
         int last = current + Math.Max(ahead, 0);
@@ -56,7 +58,25 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
                 (ReferenceEquals(lines, old.Source) || lines.SequenceEqual(old.Source))) continue;
             if (next > current + CaptionPrefetch.PausedAhead && Environment.TickCount64 < _backgroundAfter) return;
             _backgroundAfter = Environment.TickCount64 + CaptionPrefetch.BackgroundIntervalMs;
-            _ = TranslateAsync(next, lines, cache);
+            // Start the current dialogue immediately. When recognition runs
+            // ahead, group only already available lines inside this buffer.
+            // Never wait for another window to fill a request.
+            var batch = new List<Input> { new(next, lines) };
+            if (next > current && double.IsFinite(bufferedUntil))
+            {
+                int count = lines.Length;
+                for (int i = next + 1; i <= Math.Min(last, next + 5); i++)
+                {
+                    var more = windowAt(i);
+                    if (more == null) break;
+                    if (more.Length == 0) continue;
+                    if (more[^1].End > bufferedUntil || count + more.Length > 24) break;
+                    if (_windows.TryGetValue(i, out var ready) && more.SequenceEqual(ready.Source)) continue;
+                    batch.Add(new(i, more));
+                    count += more.Length;
+                }
+            }
+            _ = TranslateAsync(batch, cache);
             return;
         }
     }
@@ -75,7 +95,7 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
             return;
         }
         _liveSource = text;
-        _ = TranslateAsync(-1, [new(0, 3.5, text)], null);
+        _ = TranslateAsync([new(-1, [new(0, 3.5, text)])], null);
     }
 
     public void Pause()
@@ -100,59 +120,75 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
         status(reason + " 已暂停翻译，请重新开启。", true);
     }
 
-    private async Task TranslateAsync(int index, SpeechLine[] lines, CaptionCache? cache)
+    private async Task TranslateAsync(List<Input> batch, CaptionCache? cache)
     {
-        _reading = index;
+        _reading = batch[0].Index;
+        _through = batch[^1].Index;
         using var operation = _pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = operation.Token;
         try
         {
             status("正在翻译识别字幕…", false);
-            if (cache != null)
+            var slices = new List<Slice>(batch.Count);
+            var cues = new List<SubtitleCue>();
+            foreach (var item in batch)
             {
-                cache = TranslationCache(cache, lines);
-                var saved = await cache.ReadAsync(index, token);
-                token.ThrowIfCancellationRequested();
-                if (saved != null && saved.Length == lines.Length)
+                var (index, lines) = item;
+                CaptionCache? destination = null;
+                if (cache != null)
                 {
-                    Store(saved.Select(l => l.Text).ToArray(), cached: true);
-                    return;
+                    destination = TranslationCache(cache, lines);
+                    var saved = await destination.ReadAsync(index, token);
+                    token.ThrowIfCancellationRequested();
+                    if (saved != null && saved.Length == lines.Length)
+                    {
+                        Store(item, saved.Select(l => l.Text).ToArray(), cached: true);
+                        continue;
+                    }
                 }
+                // Preserve the translated prefix of a growing final window.
+                string[] prefix = [];
+                if (index >= 0 && _windows.TryGetValue(index, out var old) && old.Source.Length < lines.Length &&
+                    lines.AsSpan(0, old.Source.Length).SequenceEqual(old.Source)) prefix = old.Translations;
+                slices.Add(new(item, destination, prefix, cues.Count));
+                foreach (var line in lines.Skip(prefix.Length))
+                    cues.Add(new((int)(line.Start * 1000), (int)(line.End * 1000), line.Text));
             }
-
-            // A partial window can grow each time the player buffers more audio.
-            // Keep its existing translations and only submit the appended lines.
-            int skip = 0;
-            if (index >= 0 && _windows.TryGetValue(index, out var existing) && existing.Source.Length < lines.Length &&
-                lines.AsSpan(0, existing.Source.Length).SequenceEqual(existing.Source)) skip = existing.Source.Length;
-            var cues = lines.Skip(skip).Select(l => new SubtitleCue((int)(l.Start * 1000), (int)(l.End * 1000), l.Text)).ToArray();
-            int Position() => index < 0 ? 0 : Volatile.Read(ref _positionMs);
-            await _session.TranslateAsync(cues, Position, Publish, token,
-                TimeSpan.FromSeconds(index < 0 ? 4 : CaptionCache.WindowSeconds));
+            if (slices.Count == 0) return;
+            int Position() => _reading < 0 ? 0 : Volatile.Read(ref _positionMs);
+            await _session.TranslateAsync([.. cues], Position, Publish, token,
+                TimeSpan.FromSeconds(_reading < 0 ? 4 : slices.Count > 1 ? 30 : CaptionCache.WindowSeconds));
 
             async Task Publish(string[] text, int done, bool partial)
             {
                 token.ThrowIfCancellationRequested();
-                if (skip > 0) text = [.. _windows[index].Translations, .. text];
-                if (partial)
+                // Keep cache identities, coverage and diagnostics per original
+                // recognition window, even when the service handled one batch.
+                foreach (var (item, destination, prefix, offset) in slices)
                 {
-                    // The translator reuses its output array. A partial snapshot must
-                    // never count as a completed window after a seek or cancellation.
-                    _partial = new(lines, [.. text]);
-                    status($"正在翻译识别字幕 · {done + skip} / {lines.Length} 句", false);
-                    return;
+                    if (partial && item.Index != _reading) continue;
+                    string[] lines = new string[item.Lines.Length];
+                    prefix.CopyTo(lines, 0);
+                    Array.Copy(text, offset, lines, prefix.Length, lines.Length - prefix.Length);
+                    if (partial)
+                    {
+                        _partial = new(item.Lines, lines);
+                        status($"正在翻译识别字幕 · {done} / {text.Length} 句", false);
+                        return;
+                    }
+                    if (destination != null)
+                    {
+                        var saved = item.Lines.Select((line, i) => line with { Text = lines[i] }).ToArray();
+                        await destination.WriteAsync(item.Index, saved, token);
+                        token.ThrowIfCancellationRequested();
+                    }
+                    Store(item, lines, cached: false);
                 }
-                if (cache != null)
-                {
-                    var translated = lines.Select((line, i) => line with { Text = text[i] }).ToArray();
-                    await cache.WriteAsync(index, translated, token);
-                    token.ThrowIfCancellationRequested();
-                }
-                Store(text, cached: false);
             }
 
-            void Store(string[] text, bool cached)
+            void Store(Input item, string[] text, bool cached)
             {
+                var (index, lines) = item;
                 log?.Write(cached ? DiagnosticEvent.TranslationCacheHit : DiagnosticEvent.SpeechTranslated,
                     loadId, position: index < 0 ? null : index * CaptionCache.WindowSeconds, count: text.Length);
                 _missed = 0;

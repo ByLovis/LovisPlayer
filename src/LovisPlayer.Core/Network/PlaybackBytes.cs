@@ -3,11 +3,11 @@ using System.Numerics;
 namespace LovisPlayer.Core;
 
 /// <summary>One playback resource. Copy reads only bytes already delivered by the relay.</summary>
-public sealed class PlaybackBytes(int capacityMiB)
+public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0)
 {
     private const int MiB = 1024 * 1024;
     private const int PageSize = 64 * 1024;
-    private const int MaxMiB = 384;
+    private const int MaxMiB = 128;
     private const int Reservation = 2 * MiB / PageSize; // Each edge and the disjoint probe queue.
     // 64 KiB for data, 8 KiB for exact coverage, 1 KiB reserved for indexing.
     private const int PageCost = 73 * 1024;
@@ -18,8 +18,69 @@ public sealed class PlaybackBytes(int capacityMiB)
     private readonly Dictionary<long, LinkedListNode<Page>> _pages = [];
     private readonly LinkedList<Page> _rolling = new(), _probes = new();
     private long _length, _next, _generation;
+    private readonly int _backlogLimit = Math.Clamp(readAheadMiB, 0, VideoCachePolicy.MaxMiB) * (MiB / PageSize);
+    private readonly Queue<(double End, long Offset)> _checkpoints = new();
+    private long _releaseBefore, _lastOffset, _resumeAt;
+    private double _lastEnd;
+    private bool _closed, _preserve, _discontinuous;
+    private ExtractionBacklog? _backlog;
 
     public long Length { get { lock (_gate) return _length; } }
+    public long StoredBytes { get { lock (_gate) return (long)_pages.Count * PageCost; } }
+    public long SpilledBytes { get { lock (_gate) return _backlog?.Written ?? 0; } }
+
+    // An engine timestamp is observed a little after its bytes leave the
+    // relay. Only retire overflow behind BOTH readers, leaving seek/preroll
+    // room. Never infer media time from the file's average bitrate.
+    public void TrackExtraction(double position, double end, double through)
+    {
+        lock (_gate)
+        {
+            if (_closed || _backlogLimit == 0) return;
+            _preserve = true;
+            if (_length <= 0) return;
+            long offset = _next / PageSize;
+            if (_discontinuous || end < _lastEnd - 1 || offset < _lastOffset)
+            {
+                _checkpoints.Clear();
+                _releaseBefore = _lastOffset = 0;
+                _lastEnd = 0;
+                _backlog?.ReleaseBefore(0);
+                _discontinuous = false;
+                // A short index probe at EOF is not forward playback data.
+                // Only pair cache time with a subsequent sequential delivery.
+                _resumeAt = _next;
+                return;
+            }
+            if (_next == _resumeAt) return;
+            if (end > _lastEnd && offset > 0)
+            {
+                _checkpoints.Enqueue((end, offset));
+                _lastEnd = end;
+                _lastOffset = offset;
+            }
+            double done = Math.Max(position, Math.Min(end, through));
+            while (_checkpoints.TryPeek(out var point) && point.End <= done + .001)
+            {
+                _releaseBefore = Math.Max(0, point.Offset - 16 * MiB / PageSize);
+                _checkpoints.Dequeue();
+            }
+            // Bound history even on a damaged or unsupported track.
+            while (_checkpoints.Count > 8192) _checkpoints.Dequeue();
+            _backlog?.ReleaseBefore(_releaseBefore);
+        }
+    }
+
+    public void SuspendExtraction()
+    {
+        lock (_gate)
+        {
+            if (!_preserve) return;
+            _preserve = false;
+            _discontinuous = true;
+            _backlog?.ReleaseBefore(long.MaxValue);
+        }
+    }
 
     // Called from the player clock. Never wait for a relay copy or allocate pages here.
     // A seek or a draining buffer must not shrink the high-water mark.
@@ -41,8 +102,8 @@ public sealed class PlaybackBytes(int capacityMiB)
     public bool Contains(long offset)
     {
         lock (_gate)
-            return offset >= 0 && offset < _length && _pages.TryGetValue(offset / PageSize, out var node) &&
-                node.Value.Contains((int)(offset % PageSize));
+            return offset >= 0 && offset < _length && (_pages.TryGetValue(offset / PageSize, out var node) &&
+                node.Value.Contains((int)(offset % PageSize)) || _backlog?.Contains(offset / PageSize) == true);
     }
 
     public void Store(long offset, long total, ReadOnlySpan<byte> data)
@@ -52,6 +113,7 @@ public sealed class PlaybackBytes(int capacityMiB)
         bool probe;
         lock (_gate)
         {
+            if (_closed) return;
             if (_length != total)
             {
                 Reset();
@@ -59,6 +121,7 @@ public sealed class PlaybackBytes(int capacityMiB)
             }
             generation = _generation;
             probe = offset != _next;
+            _discontinuous |= probe;
             _next = offset + data.Length;
         }
 
@@ -82,6 +145,7 @@ public sealed class PlaybackBytes(int capacityMiB)
     /// <summary>Returns the contiguous prefix only. A hole is a cache miss, never silence.</summary>
     public int Copy(long offset, Span<byte> destination)
     {
+        ExtractionBacklog? backlog;
         lock (_gate)
         {
             if (offset < 0 || offset >= _length) return 0;
@@ -96,8 +160,11 @@ public sealed class PlaybackBytes(int capacityMiB)
                 offset += bytes;
                 destination = destination[bytes..];
             }
-            return copied;
+            if (copied > 0 || destination.IsEmpty) return copied;
+            backlog = _backlog;
         }
+        // Disk I/O only on a decoder thread, never under the relay lock.
+        return backlog?.Read(offset, destination) ?? 0;
     }
 
     public void Clear()
@@ -105,8 +172,25 @@ public sealed class PlaybackBytes(int capacityMiB)
         lock (_gate) Reset();
     }
 
+    public Task CloseAsync()
+    {
+        lock (_gate)
+        {
+            _closed = true;
+            var completion = _backlog?.Completion ?? Task.CompletedTask;
+            Reset();
+            return completion;
+        }
+    }
+
     private void Reset()
     {
+        _backlog?.Complete();
+        _backlog = null;
+        _checkpoints.Clear();
+        _releaseBefore = _lastOffset = _resumeAt = 0;
+        _discontinuous = false;
+        _lastEnd = 0;
         _generation++;
         _length = _next = 0;
         _pages.Clear();
@@ -125,6 +209,11 @@ public sealed class PlaybackBytes(int capacityMiB)
             {
                 node = TakeVictim(number, edge);
                 _pages.Remove(node.Value.Number);
+                if (_preserve && node.Value.Number >= _releaseBefore && node.Value.Full)
+                {
+                    _backlog ??= new(PageSize, _backlogLimit);
+                    _backlog.Preserve(node.Value.Number, node.Value.Bytes);
+                }
                 node.Value.Invalidate();
             }
             node.Value.Number = number;
@@ -152,7 +241,7 @@ public sealed class PlaybackBytes(int capacityMiB)
     {
         // When mpv reads further ahead than fits here, a pure FIFO would continually
         // evict the playhead. Approximate it from the forward byte count. Protect
-        // at most 128 MiB at the 384 MiB cap, leaving plenty of rolling candidates.
+        // at most 32 MiB at the 128 MiB cap, leaving plenty of rolling candidates.
         long forward = Volatile.Read(ref _forwardPages);
         bool crowded = _pages.Count == MaxPages && forward >= MaxPages - 3 * Reservation;
         long playhead = Math.Max(0, incoming - forward);
@@ -162,7 +251,7 @@ public sealed class PlaybackBytes(int capacityMiB)
             _rolling.RemoveFirst();
             long page = node.Value.Number;
             if (IsEdge(page, edge)) continue; // The budget may have grown since insertion.
-            if (!crowded || page < playhead - 32 * MiB / PageSize || page >= playhead + 96 * MiB / PageSize)
+            if (!crowded || page < playhead - 8 * MiB / PageSize || page >= playhead + 24 * MiB / PageSize)
                 return node;
             _rolling.AddLast(node);
         }
@@ -174,6 +263,8 @@ public sealed class PlaybackBytes(int capacityMiB)
         private readonly byte[] _data = new byte[PageSize];
         private readonly ulong[] _valid = new ulong[PageSize / 64];
         private int _prefix;
+        public bool Full => _prefix == PageSize || !_valid.AsSpan().ContainsAnyExcept(ulong.MaxValue);
+        public ReadOnlySpan<byte> Bytes => _data;
 
         public void Invalidate()
         {

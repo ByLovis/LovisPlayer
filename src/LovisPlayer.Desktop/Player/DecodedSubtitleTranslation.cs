@@ -53,6 +53,7 @@ internal sealed partial class PlayerWindow
         const int span = SubtitleSectionSeconds * 1000;
         double duration = State.Duration;
         var buffer = media.HasPlaybackBuffer && duration > 0 && double.IsFinite(duration) ? media.Buffer : null;
+        var separated = buffer != null && external == null && _editionId == null ? media.BufferedSubtitles : null;
         bool legacySections = external == null && media is { IsRemote: true, Ticket: null } && duration > 0 && double.IsFinite(duration);
         var cache = _app.SubtitleCache;
         var label = SubtitleTranslationDialog.LanguageName(translation.Target);
@@ -63,14 +64,14 @@ internal sealed partial class PlayerWindow
         // to that boundary, but only typeset the next 90 seconds at a time.
         const int renderSpan = 90_000;
         int readyUntil = -1, previous = -1;
-        bool unavailable = false;
-        int scanned = -1, observed = -1;
-        long lastChange = 0, restart = -1, waitForByte = -1;
+        bool unavailable = false, useSeparatedOnly = false;
+        int scanned = -1, observed = -1, revision = -1;
+        long lastChange = 0, restart = -1;
         bool report = true;
         void ResetWindow()
         {
-            previous = readyUntil = scanned = observed = -1;
-            waitForByte = -1;
+            previous = readyUntil = scanned = observed = revision = -1;
+            unavailable = useSeparatedOnly = false;
             retained = presented = [];
             report = true;
         }
@@ -79,12 +80,20 @@ internal sealed partial class PlayerWindow
             : (int)Math.Clamp((current.Cache.BufferedUntil(current.Position, duration) ?? current.Position) * 1000, 0, int.MaxValue);
         byte[] BucketKey(int index) => SHA256.HashData([.. key, .. "decoded-v1"u8, .. BitConverter.GetBytes(index)]);
         int Bucket(SubtitleCue cue) => cue.StartMs / span;
+        // The two readers can place the same line on opposite sides of a cache boundary.
+        IEnumerable<int> Buckets(SubtitleCue cue)
+        {
+            int index = Bucket(cue);
+            yield return index;
+            if (index > 0 && cue.StartMs % span < 150) yield return index - 1;
+            if (cue.StartMs % span >= span - 150) yield return index + 1;
+        }
         string Line(SubtitleCue cue)
         {
-            var entries = known[Bucket(cue)];
-            if (entries.TryGetValue(cue, out var line)) return line;
-            foreach (var pair in entries)
-                if (SameDialogue(cue, pair.Key)) return pair.Value;
+            if (known[Bucket(cue)].TryGetValue(cue, out var line)) return line;
+            foreach (int index in Buckets(cue))
+                foreach (var pair in known[index])
+                    if (SameDialogue(cue, pair.Key)) return pair.Value;
             return "";
         }
 
@@ -113,9 +122,9 @@ internal sealed partial class PlayerWindow
             }
             // Coalesce moving boundaries into small batches. A stopped cache
             // (including pause) flushes even the last fraction of a batch.
-            bool retry = buffer != null && waitForByte >= 0 && buffer.Contains(waitForByte);
+            bool newLines = separated != null && revision != separated.Revision;
             int step = readyUntil - now > 8_000 ? 12_000 : 3_000;
-            bool extend = buffer != null && (retry || boundary > scanned && (scanned < 0 ||
+            bool extend = buffer != null && (newLines || boundary > scanned && (scanned < 0 ||
                 boundary - scanned >= step || Environment.TickCount64 - lastChange >= 800));
             // A far-future event does not imply full coverage. In a gap, keep
             // checking the live decoder, including when old shared bytes have rolled out.
@@ -131,7 +140,7 @@ internal sealed partial class PlayerWindow
             SubtitleCue[] decoded;
             try
             {
-                decoded = external ?? await Engine.ReadDecodedSubtitlesAsync(loadId, source.Id, ct);
+                decoded = useSeparatedOnly ? [] : external ?? await Engine.ReadDecodedSubtitlesAsync(loadId, source.Id, ct);
                 unavailable = false;
             }
             catch (Exception error) when (!ct.IsCancellationRequested && error is NotSupportedException or InvalidDataException)
@@ -146,10 +155,14 @@ internal sealed partial class PlayerWindow
                 }
                 _app.Log.Write(DiagnosticEvent.SubtitleFallback, loadId, source.Id, source.FfmpegIndex,
                     state.Position, error: error);
-                return;
+                if (separated == null || !state.Seekable) return;
+                // A missing sub-lines property does not justify fetching the
+                // media again. Keep consuming the independent local timeline.
+                useSeparatedOnly = true;
+                decoded = [];
             }
             ct.ThrowIfCancellationRequested();
-            if (external == null && !_decodedTracks.GetValueOrDefault(source.Id))
+            if (!useSeparatedOnly && external == null && !_decodedTracks.GetValueOrDefault(source.Id))
             {
                 _decodedTracks[source.Id] = true;
                 _app.Log.Write(DiagnosticEvent.SubtitleExtractDecoded, loadId, source.Id, source.FfmpegIndex,
@@ -161,40 +174,17 @@ internal sealed partial class PlayerWindow
             // Leave the remaining range eligible even while paused.
             int limit = (int)Math.Min(Math.Max((long)now + 1, boundary), Math.Max(scanned, (long)now) + renderSpan);
             SubtitleCue[] buffered = [];
-            if (extend && buffer != null)
+            if (extend)
             {
-                // A paused subtitle decoder may expose only the current line.
-                // Fill the rest from the same sparse byte store used by speech.
-                int start = retry ? now : Math.Max(now, scanned - 2_000);
-                waitForByte = -1;
-                if (external == null && _editionId == null && boundary > start + 1 &&
-                    !decoded.Any(c => c.StartMs < boundary && c.EndMs >= boundary - 200))
+                // The worker follows the video while the model is busy, even
+                // before translation is enabled. A new revision fills earlier
+                // gaps without waiting for another change to the video queue.
+                if (separated != null)
                 {
-                    int stop = (int)Math.Min(boundary, start + 90_000L);
-                    var started = Environment.TickCount64;
-                    try
-                    {
-                        var extra = await SubtitleReader.ReadBufferedAsync(buffer, source.Id,
-                            start / 1000d, (stop - start) / 1000d, ct, source.FfmpegIndex);
-                        ct.ThrowIfCancellationRequested();
-                        if (!Relevant()) continue;
-                        buffered = extra;
-                        _app.Log.Write(DiagnosticEvent.SubtitleBufferRead, loadId, source.Id, source.FfmpegIndex,
-                            start / 1000d, (stop - start) / 1000d, extra.Length, elapsedMs: Environment.TickCount64 - started);
-                    }
-                    catch (Exception error) when (!ct.IsCancellationRequested &&
-                        error is PlaybackBufferMissException or InvalidDataException)
-                    {
-                        // Keep the primary decoder live. Retry only as the player
-                        // receives more bytes, not by asking the server for a copy.
-                        if (error is PlaybackBufferMissException miss && !buffer.Contains(miss.Offset))
-                            waitForByte = miss.Offset;
-                        _app.Log.Write(DiagnosticEvent.SubtitleBufferWait, loadId, source.Id, source.FfmpegIndex,
-                            start / 1000d, (stop - start) / 1000d, elapsedMs: Environment.TickCount64 - started, error: error);
-                    }
-                    scanned = stop;
+                    buffered = separated.Read(loadId, source, now, limit);
+                    revision = separated.Revision;
                 }
-                else scanned = limit;
+                scanned = limit;
             }
             if (!Relevant()) continue;
             var cues = retained = MergeDialogue(external == null ? retained : [], buffered, decoded, now, limit);
@@ -209,7 +199,7 @@ internal sealed partial class PlayerWindow
             }
 
             foreach (int stale in known.Keys.Where(i => i < now / span - 1 || i > limit / span + 1).ToArray()) known.Remove(stale);
-            foreach (int index in cues.Select(Bucket).Distinct())
+            foreach (int index in cues.SelectMany(Buckets).Distinct())
             {
                 if (known.ContainsKey(index)) continue;
                 // Refresh only the visible batch. Other paid lines in the same

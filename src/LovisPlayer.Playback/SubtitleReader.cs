@@ -5,6 +5,8 @@ using Native = LovisPlayer.Playback.MpvNative;
 
 namespace LovisPlayer.Playback;
 
+public readonly record struct BufferedSubtitleWindow(SubtitleCue[] Cues, double ThroughSeconds, long MissingOffset);
+
 /// <summary>Read a text track independently of the live player's playback clock and demuxer.</summary>
 public static class SubtitleReader
 {
@@ -22,7 +24,13 @@ public static class SubtitleReader
     }
 
     /// <summary>Decode only bytes already held by the playing resource. A returned window can be partial.</summary>
-    public static Task<SubtitleCue[]> ReadBufferedAsync(PlaybackBytes buffered, int sid, double start, double seconds,
+    public static async Task<SubtitleCue[]> ReadBufferedAsync(PlaybackBytes buffered, int sid, double start, double seconds,
+        CancellationToken ct, int? ffmpegIndex = null) =>
+        (await ReadBufferedWindowAsync(buffered, sid, start, seconds, ct, ffmpegIndex).ConfigureAwait(false)).Cues;
+
+    // A sparse subtitle can have minutes of silence. Track the unpaced decoder's actual
+    // progress separately from the last line and from harmless missing index probes.
+    public static Task<BufferedSubtitleWindow> ReadBufferedWindowAsync(PlaybackBytes buffered, int sid, double start, double seconds,
         CancellationToken ct, int? ffmpegIndex = null)
     {
         ArgumentNullException.ThrowIfNull(buffered);
@@ -35,10 +43,11 @@ public static class SubtitleReader
             var stream = new Native.ReadOnlyStream(buffered, ct);
             try
             {
-                var cues = ReadFile(null, sid, ct, null, window, stream);
+                double through = start;
+                var cues = ReadFile(null, sid, ct, null, window, stream, position => through = position);
                 ct.ThrowIfCancellationRequested();
                 if (buffered.Length != length) throw new PlaybackBufferMissException(0);
-                return cues;
+                return new BufferedSubtitleWindow(cues, Math.Clamp(through, start, window.End), stream.MissingOffset);
             }
             catch (Exception e) when (e is MpvException or InvalidDataException or ServiceException)
             {
@@ -64,7 +73,7 @@ public static class SubtitleReader
     }
 
     private static SubtitleCue[] ReadFile(string? path, int subtitleId, CancellationToken ct, int? edition, Window? window,
-        Native.ReadOnlyStream? stream = null)
+        Native.ReadOnlyStream? stream = null, Action<double>? report = null)
     {
         ct.ThrowIfCancellationRequested();
         var file = stream == null ? PlaybackInput.Resolve(path!) : null;
@@ -127,7 +136,11 @@ public static class SubtitleReader
                 if (evt.Id == Native.EventId.EndFile)
                 {
                     if (started && stream != null && window is { } tail &&
-                        WindowLines(handle, tail, buffered: true) is { Length: > 0 } partial) return partial;
+                        WindowLines(handle, tail, buffered: true) is { Length: > 0 } partial)
+                    {
+                        report?.Invoke(Native.Number(handle, "time-pos"));
+                        return partial;
+                    }
                     throw EndFailure(Marshal.PtrToStructure<Native.EndFile>(evt.Data));
                 }
                 if (evt.Id == Native.EventId.Shutdown)
@@ -172,8 +185,10 @@ public static class SubtitleReader
                     double length = Native.Number(handle, "duration");
                     double expected = length > 0 ? Math.Min(part.End, length) : part.End;
                     var cues = WindowLines(handle, part, stream != null);
-                    if (Native.Number(handle, "time-pos") + 1 < expected && (stream == null || cues.Length == 0))
+                    double position = Native.Number(handle, "time-pos");
+                    if (position + 1 < expected && (stream == null || cues.Length == 0))
                         throw new InvalidDataException("字幕分段读取中断，请检查网络后重试。");
+                    report?.Invoke(position + 1 < expected ? position : part.End);
                     return cues;
                 }
                 if (Native.Read(handle, "demuxer-cache-state", static state =>
@@ -181,7 +196,11 @@ public static class SubtitleReader
                     return Lines(handle);
             }
             if (started && stream != null && window is { } remaining &&
-                WindowLines(handle, remaining, buffered: true) is { Length: > 0 } available) return available;
+                WindowLines(handle, remaining, buffered: true) is { Length: > 0 } available)
+            {
+                report?.Invoke(Native.Number(handle, "time-pos"));
+                return available;
+            }
             throw new ServiceException("读取字幕超时，请改用外挂文字字幕。");
         }
         finally

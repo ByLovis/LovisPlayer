@@ -11,6 +11,23 @@ internal static partial class Program
     {
         private const int MaxBytes = 1024 * 1024;
 
+        internal static async Task<List<JsonElement>> ReadLiveAsync(DiagnosticLog log)
+        {
+            await log.FlushAsync();
+            var rows = new List<JsonElement>();
+            // Omit a trailing partial record. Rotation can change file order.
+            foreach (string path in Directory.EnumerateFiles(log.DirectoryPath, "events-*.jsonl"))
+            {
+                using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(input);
+                string text = await reader.ReadToEndAsync();
+                foreach (var line in text[..(text.LastIndexOf('\n') + 1)].Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                    rows.Add(Validate(line));
+            }
+            rows.Sort((a, b) => a.GetProperty("sequence").GetInt64().CompareTo(b.GetProperty("sequence").GetInt64()));
+            return rows;
+        }
+
         internal static async Task PrintStagesAsync(DiagnosticLog log)
         {
             try { await PrintValidatedAsync(log); }
@@ -37,7 +54,7 @@ internal static partial class Program
         // Check the live run before introducing any test events. Never clear or
         // change the state of the player's log, even if an assertion fails.
         internal static async Task RunAsync(DiagnosticLog log, string root,
-            double? firstBoundary = null, bool requireAudioSeek = false)
+            (int Start, double End, int Sid)? firstRange = null, bool requireAudioSeek = false)
         {
             var scratch = Directory.CreateDirectory(Path.Combine(root, "log-check-" + Guid.NewGuid().ToString("N")));
             string archive = Path.Combine(scratch.FullName, "stream.zip");
@@ -51,18 +68,31 @@ internal static partial class Program
                 (!translated && !events.Contains(nameof(DiagnosticEvent.SpeechStarted))))
                 throw new TestFailure("Missing live playback or translation events in the diagnostic log.");
 
-            if (firstBoundary.HasValue && (!events.Contains(nameof(DiagnosticEvent.SubtitleExtractDecoded)) ||
+            if (firstRange.HasValue && (!events.Contains(nameof(DiagnosticEvent.SubtitleExtractDecoded)) ||
                 events.Overlaps([nameof(DiagnosticEvent.SubtitleExtractEmby), nameof(DiagnosticEvent.SubtitleExtractWindow),
                     nameof(DiagnosticEvent.SubtitleExtractFile), nameof(DiagnosticEvent.SubtitleFallback)])))
                 throw new TestFailure("Expected only the playing subtitle decoder to supply network dialogue.");
-            if (firstBoundary is { } expected)
+            if (firstRange is { } range)
             {
-                var entry = records.FirstOrDefault(row => row.GetProperty("event").GetString() == nameof(DiagnosticEvent.SubtitleBufferRead));
-                if (entry.ValueKind == JsonValueKind.Undefined || entry.GetProperty("count").GetInt32() < 2)
+                // Separation can start before the first seek, then scan overlapping
+                // windows as the network queue grows. Require continuous coverage
+                // on the selected track, including the last short tail window.
+                var scans = records.Where(row => row.GetProperty("event").GetString() == nameof(DiagnosticEvent.SubtitleBufferRead) &&
+                    row.GetProperty("trackId").GetInt32() == range.Sid)
+                    .Select(row => (Start: row.GetProperty("position").GetDouble(), Length: row.GetProperty("duration").GetDouble(),
+                        Count: row.GetProperty("count").GetInt32()))
+                    .Where(r => r.Start < range.End && r.Start + r.Length > range.Start && r.Start + r.Length <= range.End + .2)
+                    .OrderBy(r => r.Start).ToArray();
+                if (!scans.Any(s => s.Count >= 2))
                     throw new TestFailure("Could not extract future subtitle lines from the playback buffer.");
-                double end = entry.GetProperty("position").GetDouble() + entry.GetProperty("duration").GetDouble();
-                if (Math.Abs(end - expected) > .2) throw new TestFailure("Incorrect subtitle prefetch horizon.");
-                Console.WriteLine($"PASS  {entry.GetProperty("count").GetInt32()} buffered cues, read to {end:F2}s, video buffered to {expected:F2}s.");
+                double end = range.Start;
+                foreach (var scan in scans)
+                {
+                    if (scan.Start > end + .2) throw new TestFailure("Gap in subtitle prefetch coverage.");
+                    end = Math.Max(end, scan.Start + scan.Length);
+                }
+                if (Math.Abs(end - range.End) > .2) throw new TestFailure("Incorrect subtitle prefetch horizon.");
+                Console.WriteLine($"PASS  {scans.Length} buffered subtitle reads through {end:F2}s, video buffered to {range.End:F2}s.");
             }
             if (events.Contains(nameof(DiagnosticEvent.SpeechStarted)))
             {
@@ -72,21 +102,7 @@ internal static partial class Program
                     throw new TestFailure("Did not recognize speech from playback bytes.");
             }
 
-            // The app may still be writing. Read only complete lines and allow
-            // concurrent opens for append or rotation.
-            int lines = 0;
-            foreach (var path in Directory.EnumerateFiles(log.DirectoryPath, "events-*.jsonl"))
-            {
-                using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(input);
-                var text = reader.ReadToEnd();
-                foreach (var line in text[..(text.LastIndexOf('\n') + 1)].Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    Validate(line);
-                    lines++;
-                }
-            }
-            if (lines < records.Length) throw new TestFailure("Live diagnostic records missing from disk.");
+            if ((await ReadLiveAsync(log)).Count < records.Length) throw new TestFailure("Live diagnostic records missing from disk.");
             await CheckStorageAsync(scratch.FullName);
             Console.WriteLine($"PASS  {records.Length} live diagnostic records, privacy, export, disable, clear, concurrency and rotation.");
         }

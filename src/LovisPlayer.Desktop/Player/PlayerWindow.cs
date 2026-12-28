@@ -828,6 +828,8 @@ internal sealed partial class PlayerWindow : Window
             _pendingSeek = null;
         }
         UpdateSubtitleTracks(state);
+        if (_pendingSeek == null && !_dragging)
+            _session.PrepareTracks(state, _editionId == null ? TranslationSource(state) : null);
         _updating = true;
         if (Math.Abs(_duration - state.Duration) > .25 || _skips == null || chaptersChanged)
         {

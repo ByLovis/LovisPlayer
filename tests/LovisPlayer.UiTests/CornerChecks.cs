@@ -50,8 +50,8 @@ internal static partial class Program
 
             var player = new PlayerWindow(app, [new PlayItem("Remote video", url) { IsTest = true }], 0)
             {
-                Width = 916,
-                Height = 594,
+                Width = Math.Min(916, SystemParameters.WorkArea.Width - 80),
+                Height = Math.Min(594, SystemParameters.WorkArea.Height - 80),
                 ShowActivated = false,
                 ShowInTaskbar = false,
                 WindowStartupLocation = WindowStartupLocation.Manual
@@ -72,6 +72,14 @@ internal static partial class Program
                     hud.BackGlass.Radius != Corners.Control || hud.NetworkBadge.CornerRadius != Corners.SmallRadius)
                     throw new TestFailure("Player glass does not use the shared corner sizes.");
                 await CornerProbe.ResizeAsync(player, hud);
+                // Window geometry settles before mpv publishes its updated
+                // viewport. Measure drawer coordinates in the restored frame.
+                var dpi = VisualTreeHelper.GetDpi(hud);
+                await Until(() => player.State.Viewport is { PictureWidth: > 0 } viewport &&
+                    viewport.Width == Math.Round(hud.LayerRoot.ActualWidth * dpi.DpiScaleX) &&
+                    viewport.Height == Math.Round(hud.LayerRoot.ActualHeight * dpi.DpiScaleY),
+                    () => "Video viewport did not settle after resize.");
+                await Task.Delay(250);
                 player.Reveal();
                 Fire(hud.Subtitle);
                 var engine = (MpvPlayer)typeof(PlayerWindow).GetProperty("Engine",
@@ -86,12 +94,7 @@ internal static partial class Program
                     Console.WriteLine("  GPU glass pass confirmed on a rendered frame.");
                 }
                 Fire(hud.Subtitle);
-                Fire(hud.Pin);
-                await CornerProbe.InspectAsync(player, true, hud);
-                if (!player.Topmost) throw new TestFailure("Failed to enter pinned mode.");
-                Fire(hud.Unpin);
-                await CornerProbe.InspectAsync(player, true, hud);
-                if (player.Topmost) throw new TestFailure("Failed to exit pinned mode.");
+                await CornerProbe.UnpinPlacementAsync(player, hud);
                 await WindowModeTests.ExerciseMaximizedAsync(player, async () =>
                 {
                     await CornerProbe.InspectAsync(player, false, hud);
@@ -157,6 +160,53 @@ internal static partial class Program
             }
         }
 
+        public static async Task UnpinPlacementAsync(PlayerWindow player, PlayerOverlay hud)
+        {
+            const uint getWorkArea = 0x0030;
+            if (!SystemParametersInfo(getWorkArea, 0, out var work, 0))
+                throw new TestFailure("Missing primary work area.");
+            var hwnd = new WindowInteropHelper(player).Handle;
+            PixelRect Bounds() => PixelRect.GetWindowRect(hwnd, out var rect)
+                ? rect : throw new TestFailure("Cannot read pinned placement.");
+            var original = Bounds();
+            foreach (string action in new[] { "stationary", "center", "edge" })
+            {
+                var before = Bounds();
+                Fire(hud.Pin);
+                await InspectAsync(player, true, hud);
+                if (!player.Topmost) throw new TestFailure("Failed to enter pinned mode.");
+                var pinned = Bounds();
+                if (action != "stationary")
+                {
+                    // PixelRect.Apply uses SWP_NOACTIVATE. Move only the cloaked
+                    // window, never the physical cursor or another application.
+                    var target = action == "center" ? pinned.CenterIn(work) :
+                        new PixelRect(work.Right - pinned.Width, work.Bottom - pinned.Height, work.Right, work.Bottom);
+                    if (target == pinned || !target.Apply(hwnd, redraw: true))
+                        throw new TestFailure("Pinned placement did not move.");
+                    await Task.Delay(180);
+                    await InspectAsync(player, true, hud);
+                    if (Bounds() != target) throw new TestFailure($"Pinned placement drifted from {target} to {Bounds()}.");
+                    pinned = target;
+                }
+                Fire(hud.Unpin);
+                await InspectAsync(player, true, hud);
+                var restored = Bounds();
+                if (player.Topmost || restored.Width != before.Width || restored.Height != before.Height)
+                    throw new TestFailure($"Unpin failed to restore normal size: {before} → {restored}.");
+                // Double the center coordinates so an odd width or height can
+                // round by half a pixel without hiding a real placement error.
+                int cx = Math.Clamp(pinned.Left + pinned.Right, 2 * work.Left + before.Width, 2 * work.Right - before.Width);
+                int cy = Math.Clamp(pinned.Top + pinned.Bottom, 2 * work.Top + before.Height, 2 * work.Bottom - before.Height);
+                if (action == "stationary" ? restored != before :
+                    Math.Abs(restored.Left + restored.Right - cx) > 1 || Math.Abs(restored.Top + restored.Bottom - cy) > 1)
+                    throw new TestFailure($"Unexpected {action} unpin placement: {before} → {pinned} → {restored}, work {work}.");
+            }
+            if (!original.Apply(hwnd, redraw: true)) throw new TestFailure("Failed to restore the probe origin.");
+            await InspectAsync(player, true, hud);
+            Console.WriteLine("PASS  Unpin restored normal size, stationary bounds, moved center and bottom-right workspace limits.");
+        }
+
         public static async Task InspectAsync(Window owner, bool rounded, PlayerOverlay? hud = null)
         {
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -203,6 +253,8 @@ internal static partial class Program
 
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, int key, ref int value, int size);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(nint hwnd, int key, out int value, int size);
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+        private static extern bool SystemParametersInfo(uint action, uint parameter, out PixelRect value, uint flags);
         [DllImport("user32.dll")] private static extern int GetWindowRgn(nint hwnd, nint region);
         [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
         [DllImport("gdi32.dll")] private static extern bool PtInRegion(nint region, int x, int y);

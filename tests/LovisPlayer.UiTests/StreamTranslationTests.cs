@@ -47,23 +47,33 @@ internal static partial class Program
     private static async Task StreamTranslationAsync(string? url, int sid, int at, string mode, string? speechModel = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || sid < 1 || at < 0 ||
-            mode != "--cache-limit" && !SubtitleTranslationOptions.HasOpenAiKey)
+            mode is not ("--cache-limit" or "--separation-end") && !SubtitleTranslationOptions.HasOpenAiKey)
             throw new TestFailure("A remote input and, for translation, OPENAI_API_KEY are required.");
         bool sidecar = mode == "--sidecar";
+        bool separation = mode is "--separation" or "--separation-seek" or "--separation-full" or "--separation-end";
         var root = Directory.CreateTempSubdirectory("LovisPlayer-stream-");
         try
         {
-            int limit = mode is "--buffer-compare" or "--steady" or "--wide-buffer" ? 14 : mode == "--speech-ahead" ? 9 : 7;
+            int limit = mode switch
+            {
+                "--separation-full" => 55,
+                "--separation-seek" => 22,
+                "--buffer-compare" or "--steady" or "--wide-buffer" or "--separation" => 14,
+                "--speech-ahead" => 9,
+                _ => 7
+            };
             var calls = new LiveCalls(limit);
             using var app = new PlayerServices(root.FullName, translationHttp: new(calls));
             app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false };
             if (mode == "--cache-limit") app.Settings.Player.BufferMb = at;
+            else if (separation) app.Settings.Player.BufferMb = 8192;
             else if (mode != "--wide-buffer") app.Settings.Player.BufferMb = mode == "--speech-ahead" ? 64 : 32;
             app.Settings.KeepHistory = app.Settings.ReportProgress = app.Settings.Danmaku.Enabled = false;
             app.Settings.SubtitleTranslation = new()
             {
                 Endpoint = SubtitleTranslationOptions.OpenAiBase,
                 TargetLanguage = "zh-CN",
+                Concurrency = separation && mode != "--separation-full" ? 1 : 3,
                 IncludeContext = false
             };
             PlayItem item = new("Remote subtitles", url);
@@ -91,6 +101,7 @@ internal static partial class Program
             };
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             player.Closed += (_, _) => closed.TrySetResult();
+            var started = Stopwatch.StartNew();
             player.Show();
             try
             {
@@ -119,6 +130,14 @@ internal static partial class Program
                 {
                     await MeasureCacheLimitAsync(engine, at);
                     return;
+                }
+                if (separation)
+                {
+                    // Keep the actual 8 GiB byte limit, but constrain *this test's* time
+                    // span to avoid fetching and translating the remainder of the episode.
+                    if (await engine.GetAsync("demuxer-max-bytes") != "8589934592")
+                        throw new TestFailure("Expected the native 8192 MiB video budget.");
+                    if (mode != "--separation-end") await engine.SetAsync("cache-secs", "430");
                 }
                 if (sidecar)
                 {
@@ -202,11 +221,21 @@ internal static partial class Program
                 }
                 player.Reveal();
                 Fire(ui.Subtitle);
+                if (mode == "--separation-end")
+                {
+                    await CheckSeparationAsync(player, ui, engine, calls, sid, at, mode, app.Log, started);
+                    return;
+                }
                 if (mode == "--steady") await CheckDrawerGlassAsync(player, ui, engine);
                 if (speechModel != null)
                 {
                     var models = Directory.CreateDirectory(Path.Combine(root.FullName, "speech-models"));
                     File.Copy(speechModel, Path.Combine(models.FullName, "ggml-tiny.bin"));
+                    if (separation)
+                    {
+                        await CheckSeparationAsync(player, ui, engine, calls, sid, at, mode, app.Log, started);
+                        return;
+                    }
                     await engine.SetAsync("sid", "no");
                     await Wait(() => !player.State.Tracks.Any(t => t.Type == "sub" && t.Selected), "subtitle off");
                     Fire(Control<Button>("实时字幕"));
@@ -457,7 +486,7 @@ internal static partial class Program
                 await Wait(() => !Active(), "deactivation");
                 if (activeCue != null) await CheckRepeatedCueAsync(engine, sid, text, activeCue);
                 if (mode == "--steady") await engine.SetAsync("pause", "yes");
-                await DiagnosticLogChecks.RunAsync(app.Log, root.FullName, firstBoundary: sidecar ? null : firstBoundary);
+                await DiagnosticLogChecks.RunAsync(app.Log, root.FullName, firstRange: sidecar ? null : (at, firstBoundary, sid));
                 Console.WriteLine("PASS  Network playback, genuine translation, original restoration, scoped cache.");
             }
             catch

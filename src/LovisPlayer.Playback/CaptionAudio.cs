@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -40,8 +41,10 @@ public static class CaptionAudio
         string name = $"LovisPlayer-pcm-{Guid.NewGuid():N}";
         using var pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        byte[] data = new byte[(int)Math.Round(length * SampleRate) * sizeof(float)];
         using var stop = new CancellationTokenSource();
+        int byteCount = (int)Math.Round(length * SampleRate) * sizeof(float);
+        var rented = ArrayPool<byte>.Shared.Rent(byteCount);
+        var data = rented.AsMemory(0, byteCount);
         var received = ReceiveAsync(pipe, data, stop.Token);
         try
         {
@@ -70,7 +73,7 @@ public static class CaptionAudio
                 throw new IOException("音轨片段提前中断，未收到完整的音频采样。");
             // Avoid accumulating sub-millisecond packet rounding over sequential windows.
             float[] samples = new float[limit - size <= SampleRate / 1000 ? limit : size];
-            var pcm = MemoryMarshal.Cast<byte, float>(data);
+            var pcm = MemoryMarshal.Cast<byte, float>(data.Span);
             for (int i = pad; i < size; i++)
             {
                 float sample = pcm[skip + i - pad];
@@ -85,15 +88,20 @@ public static class CaptionAudio
         }
         finally
         {
-            stop.Cancel();
-            try { await received.ConfigureAwait(false); }
+            try
+            {
+                stop.Cancel();
+                await received.ConfigureAwait(false);
+            }
             // The normal path already awaited the reader. A broken pipe during
             // teardown must not mask the native error code or a canceled seek.
             catch (Exception e) when (e is OperationCanceledException or IOException) { }
+            // The pipe must have stopped writing before this block can be reused.
+            finally { ArrayPool<byte>.Shared.Return(rented, clearArray: true); }
         }
     }
 
-    private static async Task<int> ReceiveAsync(NamedPipeServerStream pipe, byte[] data, CancellationToken ct)
+    private static async Task<int> ReceiveAsync(NamedPipeServerStream pipe, Memory<byte> data, CancellationToken ct)
     {
         await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
         int bytes = await pipe.ReadAtLeastAsync(data, data.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);

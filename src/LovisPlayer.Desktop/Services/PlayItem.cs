@@ -82,7 +82,39 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     internal PlaybackBytes? Buffer => _playbackBytes;
     internal bool HasPlaybackStore => _playbackBytes != null;
     internal bool HasPlaybackBuffer => _playbackBytes is { Length: > 0 };
-    private PlaybackBytes NewBuffer() => _playbackBytes = new(Math.Clamp(app.Settings.Player.CacheLimitMiB + 16, 32, 96));
+    internal BufferedAudio? AudioBuffer { get; private set; }
+    internal BufferedSubtitles BufferedSubtitles { get; } = new(app.Log);
+
+    private PlaybackBytes NewBuffer()
+    {
+        _playbackBytes = new(Math.Clamp(app.Settings.Player.CacheLimitMiB + 16, 32, 96),
+            app.Settings.Player.CacheLimitMiB);
+        AudioBuffer = new(_playbackBytes, app.Log);
+        return _playbackBytes;
+    }
+
+    // Runs even when playback is paused or no model is loaded. Only prepare
+    // media tracks here. Recognition and network translation remain opt-in.
+    internal void PrepareTracks(PlaybackSnapshot state, PlaybackTrack? subtitle)
+    {
+        if (_playbackBytes is not { } bytes || AudioBuffer is not { } audio) return;
+        audio.Update(state);
+        BufferedSubtitles.Update(bytes, state, subtitle);
+        if (!state.Started || state.Seeking) return;
+        bool hasAudio = state.Tracks.Any(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 });
+        bool hasText = subtitle is { External: false, Translated: false } && SubtitleCue.IsText(subtitle.Codec);
+        if (!state.Seekable || state.Editions.Count > 1 || !hasAudio && !hasText)
+        {
+            bytes.SuspendExtraction();
+            return;
+        }
+        if (state.Cache.BufferedUntil(state.Position, state.Duration) is not { } end) return;
+        double ready = end;
+        if (hasAudio) ready = Math.Min(ready, audio.ThroughSeconds);
+        if (hasText) ready = Math.Min(ready, BufferedSubtitles.ThroughSeconds);
+        bytes.TrackExtraction(state.Position, end, ready);
+    }
+
     public int PlaybackThreads { get; private set; } = 1;
     public int ParallelPeak => _relay?.ParallelPeak ?? 0;
     public int ParallelCompleted => _relay?.ParallelCompleted ?? 0;
@@ -233,6 +265,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         // is not permission to open a second stream against the media server.
         if (_playbackBytes == null && FileLibrary.IsStream(Address))
             throw new InvalidDataException("此网络流无法共享音频缓存，请改用直接识别播放声音。");
+        if (AudioBuffer is { } prepared) return prepared.ReadAsync(audio, start, duration, ct, mediaDuration);
         return CaptionAudio.ReadAsync(_playbackBytes == null ? Address : "", audio.Id, audio.FfmpegIndex,
             start, duration, ct, mediaDuration, _playbackBytes);
     }
@@ -444,10 +477,13 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     {
         var relay = _relay;
         _relay = null;
-        _playbackBytes?.Clear();
+        BufferedSubtitles.Dispose();
+        var audio = AudioBuffer?.StopAsync() ?? Task.CompletedTask;
+        AudioBuffer = null;
+        var storage = _playbackBytes?.CloseAsync() ?? Task.CompletedTask;
         _playbackBytes = null;
         var report = CompleteAsync(finished);
-        return (relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, report);
+        return (Task.WhenAll(relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, audio, storage), report);
     }
 
     public ValueTask DisposeAsync()

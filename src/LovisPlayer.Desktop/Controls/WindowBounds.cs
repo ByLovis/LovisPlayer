@@ -35,15 +35,21 @@ internal readonly record struct PixelRect(int Left, int Top, int Right, int Bott
             room = new(0, 0, width, height);
         }
         if (work is { } limit) room = room.CenterIn(limit);
-        var size = room.Fit(aspect);
-        int x = current.Left + (current.Width - size.Width) / 2;
-        int y = current.Top + (current.Height - size.Height) / 2;
+        return room.Fit(aspect).Around(current, work);
+    }
+
+    internal PixelRect Around(PixelRect current, PixelRect? work)
+    {
+        int width = Math.Min(Width, work?.Width ?? Width);
+        int height = Math.Min(Height, work?.Height ?? Height);
+        int x = current.Left + (current.Width - width) / 2;
+        int y = current.Top + (current.Height - height) / 2;
         if (work is { } bounds)
         {
-            x = Math.Clamp(x, bounds.Left, bounds.Right - size.Width);
-            y = Math.Clamp(y, bounds.Top, bounds.Bottom - size.Height);
+            x = Math.Clamp(x, bounds.Left, bounds.Right - width);
+            y = Math.Clamp(y, bounds.Top, bounds.Bottom - height);
         }
-        return new(x, y, x + size.Width, y + size.Height);
+        return new(x, y, x + width, y + height);
     }
 
     internal PixelRect CenterIn(PixelRect work)
@@ -80,7 +86,8 @@ internal sealed class WindowBounds
     private PixelRect _restore;
     private bool _pending, _wasOnScreen;
     private Size? _pinRoom;
-    private PixelRect _pinOrigin;
+    private Size _beforePinSize;
+    private PixelRect _pinOrigin, _beforePin, _automaticPin;
     private double _pinAspect;
     private bool _sizingPin, _pinFitPending;
     internal bool FullScreen { get; private set; }
@@ -142,9 +149,22 @@ internal sealed class WindowBounds
         window.DpiChanged += (_, _) => Sync(force: true);
     }
 
-    internal void SetPinned(PixelRect? room)
+    internal void SetPinned(bool enabled)
     {
-        _pinRoom = room is { } rect ? PinSize(rect) : null;
+        if (enabled)
+        {
+            if (!PixelRect.GetWindowRect(_hwnd, out _beforePin)) return;
+            _automaticPin = _beforePin;
+            _pinRoom = _beforePinSize = PinSize(_beforePin);
+        }
+        else if (_pinRoom != null)
+        {
+            // Capture the last committed centre before WPF restores the normal
+            // minimum size. A small pin could otherwise grow away from its anchor.
+            var target = UnpinnedBounds();
+            _pinRoom = null;
+            target.Apply(_hwnd, redraw: true);
+        }
         _pinOrigin = default;
         _pinAspect = 0;
         _sizingPin = false;
@@ -159,6 +179,9 @@ internal sealed class WindowBounds
         return new(Math.Max(0, rect.Width) / dpi.DpiScaleX, Math.Max(0, rect.Height) / dpi.DpiScaleY);
     }
 
+    private static PixelRect PinPixels(Size size, DpiScale dpi) =>
+        new(0, 0, (int)Math.Round(size.Width * dpi.DpiScaleX), (int)Math.Round(size.Height * dpi.DpiScaleY));
+
     // Never move an intentionally off-screen window onto the desktop.
     private static PixelRect? WorkArea(PixelRect rect) =>
         TryMonitor(MonitorFromRect(in rect, 0), out var display) ? display.Work : null;
@@ -169,12 +192,14 @@ internal sealed class WindowBounds
             !_pinFitPending && Math.Abs(aspect - _pinAspect) < .0001 ||
             !PixelRect.GetWindowRect(_hwnd, out var current)) return;
         var dpi = VisualTreeHelper.GetDpi(_owner);
-        var maximum = new PixelRect(0, 0, (int)Math.Round(room.Width * dpi.DpiScaleX),
-            (int)Math.Round(room.Height * dpi.DpiScaleY));
+        var maximum = PinPixels(room, dpi);
         if (maximum.Width <= 0 || maximum.Height <= 0) maximum = current;
         int minimum = (int)Math.Ceiling(PinnedMinimum * dpi.DpiScaleX);
         var target = maximum.FitPinned(aspect, current, WorkArea(current), minimum);
         if (target != current && !target.Apply(_hwnd, redraw: true)) return;
+        // Changes in video aspect alone must round-trip to the exact original
+        // placement, even if fitting an odd-sized rectangle lost half a pixel.
+        if (current == _automaticPin) _automaticPin = target;
         _pinAspect = aspect;
         _pinFitPending = false;
     }
@@ -203,12 +228,16 @@ internal sealed class WindowBounds
         _pinOrigin = default;
     }
 
-    internal void RestoreWindow(PixelRect rect)
+    private PixelRect UnpinnedBounds()
     {
-        if (MonitorFromRect(in rect, 0) == 0 && MonitorFromWindow(_hwnd, 0) != 0 &&
-            TryMonitor(MonitorFromWindow(_hwnd, Nearest), out var display))
-            rect = rect.CenterIn(display.Work);
-        rect.Apply(_hwnd, redraw: true);
+        if (IsIconic(_hwnd) || !PixelRect.GetWindowRect(_hwnd, out var current)) return _beforePin;
+        var size = PinPixels(_beforePinSize, VisualTreeHelper.GetDpi(_owner));
+        var work = WorkArea(current);
+        if (current == _automaticPin && size.Width == _beforePin.Width && size.Height == _beforePin.Height &&
+            (work == null || MonitorFromRect(in _beforePin, 0) != 0)) return _beforePin;
+        if (work == null && MonitorFromRect(in _beforePin, 0) != 0 &&
+            TryMonitor(MonitorFromWindow(_hwnd, Nearest), out var nearest)) work = nearest.Work;
+        return size.Around(current, work);
     }
 
     internal void ToggleFullScreen()

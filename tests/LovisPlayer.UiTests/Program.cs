@@ -26,6 +26,19 @@ internal static partial class Program
         // This opt-in check uses the desktop account. Keep failures out of the WPF
         // harness's exception/stack reporter, and never fall through to fixture tests.
         if (args is ["--live-pikpak", ..]) return LivePikPakTests.RunAsync(args).GetAwaiter().GetResult();
+        if (args is ["--track-backlog"])
+        {
+            try
+            {
+                CheckBacklogAsync(Console.ReadLine()).GetAwaiter().GetResult();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex is TestFailure ? ex.Message : ex.GetType().Name);
+                return 1;
+            }
+        }
         var wpf = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         foreach (var name in new[] { "Colors", "Controls" })
             wpf.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -73,9 +86,10 @@ internal static partial class Program
                 else if (args is ["--cache-settings"]) await CacheSettingsChecksAsync();
                 else if (args is ["--cache-limit", "256" or "512" or "1024" or "2048" or "4096" or "8192"])
                     await StreamTranslationAsync(Console.ReadLine(), 4, int.Parse(args[1]), args[0]);
-                else if (args is ["--stream-translation", _, _, "--speech" or "--speech-ahead" or "--emby-audio", var speechModel])
+                else if (args is ["--stream-translation", _, _,
+                    "--speech" or "--speech-ahead" or "--emby-audio" or "--separation" or "--separation-seek" or "--separation-full", var speechModel])
                     await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args[3], speechModel);
-                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby" or "--buffer-compare" or "--steady" or "--wide-buffer"])
+                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby" or "--buffer-compare" or "--steady" or "--wide-buffer" or "--separation-end"])
                     await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args.Last());
                 else if (args is ["--live-models"])
                 {
