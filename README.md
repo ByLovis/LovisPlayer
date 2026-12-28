@@ -30,7 +30,7 @@ Windows 上的 Emby 客户端和本地播放器，基于 [mpv](https://mpv.io/) 
 以下功能已合入源码，尚未发布。要提前试用，请按下方说明构建。
 
 - **[AI 字幕翻译](docs/Guide.md#ai-字幕翻译)**　在「设置 → 音轨与字幕 → 配置翻译」填写兼容 OpenAI 的服务。播放时选中文字字幕，开启翻译即可上下对照译文和原文。字幕会发送给所选服务，服务商可能收费。
-- **[实时字幕](docs/Guide.md#实时字幕)**　影片没有字幕时，打开「字幕 → 实时字幕」，按需下载或导入模型。whisper.cpp 在本机转写当前音轨，支持 CPU 和 Vulkan。转写结果不会自动发给翻译服务。
+- **[实时字幕](docs/Guide.md#实时字幕)**　影片没有字幕时，打开「字幕 → 实时字幕」，下载或导入模型。whisper.cpp 在本机转写当前音轨，支持 CPU 和 Vulkan。还可按片开启「AI 翻译识别字幕」，将识别文字发给配置的翻译服务，选择双语显示或仅显示译文。
 - **[PikPak](docs/Sources.md#pikpak)**　在「媒体源」选择「连接 PikPak」，通过系统浏览器完成官方授权。可以只读浏览个人网盘、查看图片、预览和播放视频。
 
 [双语字幕预览](docs/images/ai-subtitles.png) · [配置翻译](docs/images/ai-translation-settings.png) · [播放时管理翻译](docs/images/ai-translation-player.png) · [PikPak 目录示例](docs/images/pikpak-folder.png)

@@ -20,17 +20,20 @@ namespace LovisPlayer.UiTests;
 
 internal static partial class Program
 {
-    private sealed class TranslationFixture : HttpMessageHandler
+    internal sealed class TranslationFixture : HttpMessageHandler
     {
         public int Calls;
         public string Target = "zh-CN";
         public string Translation = "不过说实话，她的双胞胎那天的确很不乖。";
         public TaskCompletionSource? Block;
+        public TaskCompletionSource<(string Dialogue, CancellationToken Token)>? SpeechRequest;
         public bool Fail;
         public bool Cloud;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            var block = Block;
+            Interlocked.Increment(ref Calls);
             if (request.RequestUri?.AbsoluteUri != "https://translations.invalid/v1/chat/completions" ||
                 request.Headers.Authorization?.Parameter != "fixture-key" || request.Headers.Contains("X-Emby-Token"))
                 throw new TestFailure("Unexpected translation destination or credentials.");
@@ -50,8 +53,15 @@ internal static partial class Program
                         .Any(value => body.Contains(value, StringComparison.Ordinal)))
                     throw new TestFailure("Cloud translation included private metadata or a speech cue.");
             }
-            Interlocked.Increment(ref Calls);
-            if (Block != null) await Block.Task.WaitAsync(ct);
+            if (SpeechRequest != null)
+            {
+                var data = prompt.RootElement;
+                if (data.TryGetProperty("background", out var background) && background.ValueKind != JsonValueKind.Null)
+                    throw new TestFailure("Speech translation included media metadata.");
+                SpeechRequest.TrySetResult((string.Join(" ", data.GetProperty("cues").EnumerateArray()
+                    .Select(cue => cue.GetProperty("text").GetString())), ct));
+            }
+            if (block != null) await block.Task.WaitAsync(ct);
             if (Fail) return new(HttpStatusCode.Unauthorized) { Content = new StringContent("fixture-key") };
             var translations = prompt.RootElement.GetProperty("cues").EnumerateArray().Select(cue =>
                 new { id = cue.GetProperty("id").GetInt32(), text = Translation });
@@ -312,6 +322,8 @@ internal static partial class Program
             var ui = player.OwnedWindows.OfType<PlayerOverlay>().Single();
             CheckBox Translation() => Descendants<CheckBox>(ui.DrawerItems)
                 .Single(c => AutomationProperties.GetName(c) == "在线字幕翻译");
+            CheckBox SpeechTranslation() => Descendants<CheckBox>(ui.DrawerItems)
+                .Single(c => AutomationProperties.GetName(c) == "实时字幕翻译");
             await Until(() => player.State.Started && player.State.Tracks.Any(t => t is { Type: "sub", Selected: true, External: true }));
             Fire(ui.Toggle);
             await Until(() => player.State.Paused);
@@ -319,15 +331,23 @@ internal static partial class Program
             if (model.Calls != 0 || Translation().IsChecked != false) throw new TestFailure("Cloud playback started a translation.");
 
             // Exercise the real WPF caption layer without a microphone, downloaded model or network provider.
-            typeof(PlayerWindow).GetMethod("ShowSpeech", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(player, ["speech-only"]);
+            void ShowSpeech() => typeof(PlayerWindow).GetMethod("ShowSpeech",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(player, ["speech-only"]);
+            ShowSpeech();
             var speech = Descendants<TextBlock>(ui.LayerRoot).Single(t => AutomationProperties.GetName(t) == "实时字幕文本");
             Translation().IsChecked = true;
             await Until(() => Text(ui.DrawerItems, "翻译完成并已缓存"));
             Fire(FindButtons(ui.DrawerItems, "实时字幕").Single());
+            if (!SpeechTranslation().IsEnabled || SpeechTranslation().IsChecked != false)
+                throw new TestFailure("Translating a sidecar also opted in to speech translation.");
             Fire(FindButtons(ui.DrawerItems, "返回字幕").Single());
             if (!speech.IsVisible || speech.Text != "speech-only" || model.Calls != 1 || !player.State.Paused ||
                 !player.State.Tracks.Any(t => t.Translated && t.Selected) || !player.State.Tracks.Any(t => t.Secondary && t.External))
                 throw new TestFailure("Speech and translated PikPak subtitle tracks interfered.");
+            Fire(FindButtons(ui.DrawerItems, "实时字幕").Single());
+            SpeechTranslation().IsChecked = true;
+            if (SpeechTranslation().IsChecked != true) throw new TestFailure("Cannot opt in before recognition starts.");
+            ShowSpeech();
 
             // The same item now lacks its sidecar. Neither the previous pair nor the local cache may stand in for it.
             cloud.Missing = true;
@@ -338,6 +358,8 @@ internal static partial class Program
             Fire(ui.Subtitle);
             if (speech.IsVisible || Translation().IsEnabled || model.Calls != 1 || player.State.Tracks.Any(t => t.Type == "sub"))
                 throw new TestFailure("A missing cloud subtitle reused previous speech, translation or source.");
+            Fire(FindButtons(ui.DrawerItems, "实时字幕").Single());
+            if (SpeechTranslation().IsChecked != false) throw new TestFailure("Speech translation opt-in survived an item change.");
         }
         finally
         {

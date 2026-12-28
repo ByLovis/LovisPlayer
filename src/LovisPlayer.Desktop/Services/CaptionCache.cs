@@ -70,6 +70,11 @@ internal sealed class CaptionCache
         catch (Exception e) when (Unavailable(e)) { return null; }
     }, ct);
 
+    // Keep translations within the same opt-in quota, tied to both the original
+    // media/track and the engine, target and exact transcribed segment.
+    internal CaptionCache ForTranslation(byte[] identity) =>
+        new(Path.GetDirectoryName(_directory)!, SHA256.HashData([.. _identity, .. identity]));
+
     private byte[] Key(int window)
     {
         byte[] bytes = [.. _identity, .. BitConverter.GetBytes(window)];

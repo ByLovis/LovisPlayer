@@ -31,7 +31,8 @@ internal static partial class Program
             });
         bool live = args is ["--live" or "--live-seek", _, ..];
         var background = new BackgroundWindows(wpf);
-        if (args is ["--capture" or "--layout", _] or ["--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--translation" or "--tracks" or "--library-selection" or "--video-glass" or "--pikpak", "--capture", _] or ["--live" or "--tracks", _, "--capture", _])
+        if (args is ["--capture" or "--layout", _] or ["--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--translation" or "--tracks" or "--library-selection" or "--video-glass" or "--pikpak", "--capture", _] or ["--live" or "--tracks", _, "--capture", _]
+            or ["--live-captions", _, _, _, "--capture", _])
         {
             _captures = Path.GetFullPath(args[^1]);
             Directory.CreateDirectory(_captures);
@@ -60,14 +61,14 @@ internal static partial class Program
             {
                 if (args is ["--driver-host"] or ["--driver-host", "player"]) await DriverHost.RunAsync(args.Length == 2);
                 else if (args is ["--driver-host", ..]) throw new TestFailure("Usage: --driver-host [player]");
-                else if (args is ["--live-captions", var model, var media, var expected])
-                    await LiveCaptionTests.RunAsync(model, media, expected);
+                else if (args is ["--live-captions", _, _, _] or ["--live-captions", _, _, _, "--capture", _])
+                    await LiveCaptionTests.RunAsync(args[1], args[2], args[3]);
                 else if (args is ["--caption-checks"])
                 {
                     await CaptionChecksAsync();
                     await SubtitlePositionTests.RunAsync();
                 }
-                else if (args is ["--live-captions", ..]) throw new TestFailure("Usage: --live-captions <tiny.bin> <clip> <expected>");
+                else if (args is ["--live-captions", ..]) throw new TestFailure("Usage: --live-captions <tiny.bin> <clip> <expected> [--capture <folder>]");
                 else if (args is ["--live-seek", var origin]) await LiveTransportTests.RunAsync(origin, ReadSecret);
                 else if (args is ["--live-seek", ..]) throw new TestFailure("Usage: --live-seek https://emby.example.org");
                 else if (args is ["--danmu-render"])

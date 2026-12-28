@@ -9,6 +9,7 @@ internal static partial class Program
     {
         await CaptionModelTests.RunAsync();
         await CaptionCacheTests.RunAsync();
+        await CaptionTranslationTests.RunAsync();
         var buffer = new SpeechBuffer();
         var blocks = new List<float[]>();
         float[] samples = Enumerable.Range(0, 112000).Select(i => (float)i).ToArray();
@@ -26,8 +27,8 @@ internal static partial class Program
         {
             double start = i * CaptionCache.WindowSeconds;
             timeline.Store(i, [new(start, start + 2, "speech")], Math.Max(0, i - 2));
-            if (timeline.TextAt(start) != "speech" || timeline.TextAt(start + 2) != null ||
-                (i >= 2 && (!timeline.Has(i - 2) || !timeline.Has(i - 1))) || timeline.TextAt(-.1) != null)
+            if (timeline.LineAt(start)?.Text != "speech" || timeline.LineAt(start + 2) != null ||
+                (i >= 2 && (!timeline.Has(i - 2) || !timeline.Has(i - 1))) || timeline.LineAt(-.1) != null)
                 throw new TestFailure("Long video prefetch or delayed start.");
         }
         if (timeline.Has(0)) throw new TestFailure("Unbounded caption timeline.");

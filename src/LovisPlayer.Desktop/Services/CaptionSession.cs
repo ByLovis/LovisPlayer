@@ -9,6 +9,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
 {
     private const int Window = CaptionCache.WindowSeconds;
     private readonly CaptionTimeline _timeline = new();
+    private CaptionCache? _cache;
     private CancellationTokenSource? _pending;
     private int _reading = -1;
     private double _position, _duration;
@@ -17,12 +18,14 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
     private string? _recent;
     private long _expires;
     public bool Listen => listen;
+    public string? Translated { get; private set; }
 
     public bool Matches(PlaybackTrack track) => track.Id == audio.Id && track.External == audio.External &&
         track.FfmpegIndex == audio.FfmpegIndex && track.Codec == audio.Codec;
 
-    public string? Update(PlaybackSnapshot state, bool seeking, double delay)
+    public string? Update(PlaybackSnapshot state, bool seeking, double delay, CaptionTranslation? translation = null)
     {
+        Translated = null;
         _duration = state.Duration;
         bool jumped = Math.Abs(state.Position - delay - _position) > 3;
         _position = state.Position - delay;
@@ -36,14 +39,28 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
                 _recent = null;
                 status(state.Muted || state.Volume <= 0 ? "播放器已静音，恢复音量后继续识别" : "等待播放声音…");
             }
-            return Environment.TickCount64 < _expires ? _recent : null;
+            string? text = Environment.TickCount64 < _expires ? _recent : null;
+            translation?.Listen(text);
+            if (text != null) Translated = translation?.LiveText;
+            return text;
         }
 
         // A slow first inference may cross a window boundary. Killing the
         // process on ordinary playback would cause repeated cold starts.
         if (_reading >= 0 && (seeking || jumped) && (_reading < Current || _reading > Current + 2 ||
             _reading > Current && !_timeline.Has(Current))) _pending?.Cancel();
-        return seeking ? null : _timeline.TextAt(_position);
+        if (seeking)
+        {
+            translation?.Pause();
+            return null;
+        }
+        var line = _timeline.LineAt(_position);
+        if (translation != null)
+        {
+            if (!_waiting) translation.Update(Current, _timeline.WindowAt, _cache);
+            Translated = translation.Lookup(line);
+        }
+        return line?.Text;
     }
 
     internal static SpeechLine[] Clip(SpeechLine[] lines, double offset, double from, double to) =>
@@ -57,6 +74,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             await ListenAsync(recognizer, ct);
             return;
         }
+        _cache = cache;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -164,11 +182,13 @@ internal sealed class CaptionTimeline
         if (_windows.Count > 80) _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - current)));
     }
 
-    public string? TextAt(double time)
+    public SpeechLine[]? WindowAt(int index) => _windows.GetValueOrDefault(index);
+
+    public SpeechLine? LineAt(double time)
     {
         if (time < 0 || !_windows.TryGetValue((int)(time / CaptionCache.WindowSeconds), out var lines)) return null;
         foreach (var line in lines)
-            if (time >= line.Start && time < line.End) return line.Text;
+            if (time >= line.Start && time < line.End) return line;
         return null;
     }
 }

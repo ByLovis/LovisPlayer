@@ -55,7 +55,11 @@ internal sealed partial class PlayerWindow
         void Configure()
         {
             var dialog = SubtitleTranslationDialog.Create(_ui, _app);
-            if (Prompt(dialog.ShowDialog) == true) RefreshSubtitleDrawer();
+            if (Prompt(dialog.ShowDialog) == true)
+            {
+                OnSpeechTranslationConfigured();
+                RefreshSubtitleDrawer();
+            }
         }
         if (!options.Configured)
         {
@@ -97,8 +101,8 @@ internal sealed partial class PlayerWindow
         Add(Sides(Row(title, config.Space(left: 6)), toggle).Space(top: 6));
         string from = source?.Title is { Length: > 0 and <= 32 } text ? text :
             source?.Language is { Length: > 0 } lang ? lang : $"字幕 {source?.Id}";
-        string hint = source == null ? "请先选择一条文字字幕。" :
-            !supported ? "这条轨道不支持文字翻译，请选择 SRT、ASS 或 VTT 等文字字幕。" :
+        string hint = source == null ? "请选择文字字幕，或在「实时字幕」中开启识别和翻译。" :
+            !supported ? "请改选 SRT、ASS 或 VTT 等文字字幕，也可在「实时字幕」中翻译对白。" :
             $"{from} → {target}  ·  " + (active ? "译文在上，原文在下" : !source.External && _session is { IsRemote: true, Ticket: null }
                 ? "可能额外读取整个网络视频" : "优先使用本地译文");
         _translationStatus = Txt(_translationNote ?? hint, 12.5, _translationFailed ? "Danger" : "Muted", wrap: true);

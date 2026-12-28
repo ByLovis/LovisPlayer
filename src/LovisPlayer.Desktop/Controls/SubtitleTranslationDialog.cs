@@ -51,7 +51,7 @@ internal static class SubtitleTranslationDialog
         var context = Switch(current.IncludeContext, _ => { });
         AutomationProperties.SetName(context, contextLabel);
         dialog.Body.Children.Add(Sides(Txt(contextLabel, 14, "Body"), context).Space(top: 16));
-        dialog.Hint("仅在单集开启翻译或手动刷新时发送原字幕，可能产生费用。不会发送视频和本地文件名。");
+        dialog.Hint("上述背景仅用于影片的文字字幕。另行开启「AI 翻译识别字幕」后，会向此服务分批发送识别文字。翻译可能产生费用，不发送音视频或文件名。");
 
         SubtitleTranslationOptions Read()
         {

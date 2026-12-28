@@ -22,6 +22,7 @@ internal sealed partial class PlayerWindow
         _subtitleToggle = _commentToggle = null;
         _primaryPlacement = _secondaryPlacement = null;
         _translationStatus = null;
+        _speechStatus = _speechTranslationStatus = null;
         _translationRing = null;
         _subtitleDrawerTracks = null;
     }

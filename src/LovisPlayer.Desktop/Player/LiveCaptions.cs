@@ -20,8 +20,10 @@ internal sealed partial class PlayerWindow
     private int _modelIndex = -1, _speechLanguage;
     private bool _storeSpeech, _useCpu, _listen, _repairModel;
     private string _speechNote = "";
-    private TextBlock? _speechStatus, _speechText;
-    private Border? _speechBox;
+    private TextBlock? _speechStatus;
+    private SubtitleTranslationOptions? _speechTranslationOptions;
+    private CaptionTranslation? _speechTranslation;
+    private bool SpeechTranslationEnabled => _speechTranslationOptions != null;
 
     private static PlaybackTrack? CurrentAudio(PlaybackSnapshot state) =>
         state.Tracks.FirstOrDefault(t => t.Type == "audio" && t.Selected);
@@ -63,6 +65,7 @@ internal sealed partial class PlayerWindow
             button.IsEnabled = available;
             Add(button);
         }
+        SpeechTranslationControls();
         Caption("语音模型");
         var select = Choices(models.Select(m => $"{m.Label}  ·  {m.Bytes / 1048576d:0} MiB" +
             (File.Exists(SpeechModels.PathFor(m)) ? "  已安装" : "")), _modelIndex, i =>
@@ -105,7 +108,7 @@ internal sealed partial class PlayerWindow
         else
         {
             ToggleSetting("缓存识别结果", _storeSpeech, value => _storeSpeech = value).IsEnabled = !running;
-            Hint("预读当前音轨，支持暂停和跳转。远程视频会额外读取数据。本地文件和部分 Emby 直连视频可加密缓存字幕。");
+            Hint("预读当前音轨，支持暂停和跳转。远程视频会额外读取数据。本地文件和部分 Emby 直连视频可加密缓存识别原文及译文。");
         }
         Hint("与影片字幕独立显示。可在字幕面板调整字号。");
         Option("返回字幕", false, () => PanelFor("sub"), Glyph.Back);
@@ -131,12 +134,56 @@ internal sealed partial class PlayerWindow
         _storeSpeech = false;
     }
 
+    // Consent is scoped to this item and this exact service configuration.
+    // A track change may restart recognition, but never restart online translation.
+    private void SetSpeechTranslation(bool enabled)
+    {
+        if (_closing || _loading || _error || _itemLife == null) return;
+        if (enabled && _app.Settings.SubtitleTranslation is { Configured: true } options)
+        {
+            SpeechTranslationStatus("");
+            _speechTranslationOptions = options;
+        }
+        else
+            ClearSpeechTranslation();
+        if (_speechSession != null) SyncSpeech(State);
+        RefreshSpeechOptions();
+    }
+
+    private void OnSpeechTranslationConfigured()
+    {
+        SetSpeechTranslation(false);
+    }
+
+    private void ReportSpeechTranslation(string text, bool failed)
+    {
+        if (failed)
+        {
+            // Leave recognition running. The switch now accurately reflects that
+            // no further requests will be sent until the viewer chooses to retry.
+            var source = _speechText?.Text;
+            ClearSpeechTranslation();
+            ShowSpeech(source);
+            if (_panel != "speech") Message("实时字幕翻译已暂停，继续显示原文。");
+        }
+        SpeechTranslationStatus(text, failed);
+        if (failed) RefreshSpeechOptions();
+    }
+
+    private void ClearSpeechTranslation()
+    {
+        _speechTranslationOptions = null;
+        _speechTranslation?.Dispose();
+        _speechTranslation = null;
+        ResetSpeechView();
+    }
+
     private void StopSpeech(string reason)
     {
         _speechOperation?.Cancel();
         _speechOperation = null;
         _speechSession = null;
-        ShowSpeech(null);
+        ClearSpeechTranslation();
         SpeechStatus(reason);
     }
 
@@ -214,7 +261,8 @@ internal sealed partial class PlayerWindow
             {
                 _speechOperation = null;
                 _speechSession = null;
-                ShowSpeech(null);
+                // Import only installs a model. It doesn't start a recognition session.
+                if (import == null) ClearSpeechTranslation();
                 RefreshSpeechOptions();
             }
             operation.Dispose();
@@ -223,7 +271,7 @@ internal sealed partial class PlayerWindow
 
     private void SyncSpeech(PlaybackSnapshot state)
     {
-        if (_speechSession is not { } session) return;
+        if (_speechSession is not { } session || _speechOperation is not { IsCancellationRequested: false } operation) return;
         int? edition = state.Editions.Count > 1 ? state.Editions.FirstOrDefault(e => e.Selected)?.Id : null;
         var audio = CurrentAudio(state);
         if (edition != _editionId || audio == null || !session.Matches(audio) || (!session.Listen && NeedsLoopback(state)))
@@ -240,44 +288,21 @@ internal sealed partial class PlayerWindow
             RefreshSpeechOptions();
             return;
         }
-        bool seeking = state.Seeking || _pendingSeek != null || _dragging;
-        ShowSpeech(session.Update(state, seeking, _audioDelay + _subtitleDelay));
-    }
-
-    // A plain, non-interactive WPF layer never changes mpv's primary or secondary track.
-    private void ShowSpeech(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
+        if (_speechTranslationOptions is { } options)
         {
-            if (_speechBox != null) _speechBox.Visibility = Visibility.Collapsed;
-            if (_speechText != null) _speechText.Text = "";
-            return;
-        }
-        if (_speechBox == null)
-        {
-            _speechText = Txt("", 24, "#FFFFFFFF", true, wrap: true);
-            _speechText.TextAlignment = TextAlignment.Center;
-            AutomationProperties.SetName(_speechText, "实时字幕文本");
-            _speechBox = new Border
+            if (!ReferenceEquals(options, _app.Settings.SubtitleTranslation))
             {
-                IsHitTestVisible = false,
-                Child = _speechText,
-                Background = ColorOf("#B0000000"),
-                Padding = new(12, 4, 12, 5),
-                CornerRadius = new(6),
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            _ui.LayerRoot.Children.Insert(_ui.LayerRoot.Children.IndexOf(_ui.HudChrome), _speechBox);
+                ClearSpeechTranslation();
+                RefreshSpeechOptions();
+            }
+            else
+            {
+                _speechTranslation ??= new CaptionTranslation(_app.Translator, options,
+                    SubtitleTranslationDialog.UiLanguage(this), ReportSpeechTranslation, operation.Token);
+            }
         }
-        bool top = SubtitlesEnabled && State.Tracks.Any(t => t.Type == "sub" && t.Selected);
-        double height = _ui.ActualHeight;
-        double inset = _ui.Bottom.IsVisible ? Math.Min(height * .30, top ? 82 : 125) : height * .07;
-        _speechBox.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-        _speechBox.Margin = new(16, top ? inset : 0, 16, top ? 0 : inset);
-        _speechBox.MaxWidth = Math.Max(200, _ui.ActualWidth * .86);
-        _speechText!.FontSize = Math.Clamp(height * .044 * Settings.SubtitleScale, 15, 64);
-        _speechText.MaxHeight = Math.Max(50, height * .40);
-        _speechText.Text = text;
-        _speechBox.Visibility = Visibility.Visible;
+        bool seeking = state.Seeking || _pendingSeek != null || _dragging;
+        var text = session.Update(state, seeking, _audioDelay + _subtitleDelay, _speechTranslation);
+        DrawSpeech(text, session.Translated);
     }
 }
