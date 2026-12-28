@@ -58,8 +58,11 @@ public partial class MainWindow
             else Empty("没有找到影片", "试试其他关键词或筛选条件。", glyph: Glyph.Search);
             return;
         }
-        var grid = new TilePanel(Options.PosterWidth) { IsPosterWall = true };
-        foreach (var item in page.Items) grid.Children.Add(Poster.Create(ToTile(client, item), _app.Art, ct));
+        // FnTV supplies landscape episode stills for Continue Watching, just like the home shelf.
+        bool wide = client.Server.IsFnTv && query.Filter == "IsResumable";
+        var grid = new TilePanel(wide ? Math.Max(220, Options.PosterWidth) : Options.PosterWidth) { IsPosterWall = true };
+        foreach (var item in page.Items)
+            grid.Children.Add(Poster.Create(ToTile(client, item, wide), _app.Art, ct, wide));
         Page.Children.Add(grid);
         Pagination(route, page.TotalRecordCount, limit);
     }
