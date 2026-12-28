@@ -2,7 +2,7 @@
 
 Windows 上的 Emby 客户端和本地播放器，基于 [mpv](https://mpv.io/) 和 WPF。支持网盘播放、双语字幕和本地语音识别。
 
-**Windows x64 · [0.5.9](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.9)**　[下载安装版](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.9/LovisPlayer-0.5.9-Setup-x64.exe) · [下载免安装版](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.9/LovisPlayer-0.5.9-win-x64.zip) · [校验文件](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.9/SHA256SUMS.txt)
+**Windows x64 · [0.5.10](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.10)**　[下载安装版](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/LovisPlayer-0.5.10-Setup-x64.exe) · [下载免安装版](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/LovisPlayer-0.5.10-win-x64.zip) · [校验文件](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/SHA256SUMS.txt)
 
 [使用指南](docs/Guide.md) · [界面预览](docs/Screenshots.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/ByLovis/LovisPlayer/issues)
 
