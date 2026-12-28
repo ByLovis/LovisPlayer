@@ -41,4 +41,6 @@ LovisPlayer 自有代码采用 [GPL-3.0-or-later](LICENSE)。第三方组件遵�
 
 [隐私说明](PRIVACY.md) · [参与开发](CONTRIBUTING.md) · [报告安全问题](SECURITY.md)
 
+友情链接　[LINUX DO](https://linux.do/)
+
 © 2026 ByLovis
