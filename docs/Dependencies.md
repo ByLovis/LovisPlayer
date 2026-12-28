@@ -53,7 +53,16 @@ Get-FileHash 'D:\LovisCache\mpv-dev-20261204.7z', 'D:\LovisCache\VulkanRT-1.4.37
 
 仅在生成安装包时需要 [Inno Setup 7](https://jrsoftware.org/inno-setup/downloads)。[准备脚本](../tools/Get-InnoSetup.ps1)使用 [7.1.1 x64](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1)，下载文件的 SHA-256 为 `8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0`。校验通过后以便携模式放在 `.artifacts\inno`。
 
-使用 `Release.ps1` 生成完整发布文件时，还会下载约 1 GiB 的[内核源码归档](https://github.com/getmydia/media_kit_hdr/releases/download/libmpv-source-20261204/libmpv-source-20261204.tar.xz)，缓存到 `.artifacts\download\libmpv-source-20261204.tar.xz`。SHA-256 为 `9822f7d95a0932607ec54bd05166b1d8519742c3e1699c7ef713cfd826f27ebc`。普通编译和播放无需下载该归档。
+## 发布 libmpv 源码
+
+当前内核的[源码、依赖、补丁和构建脚本](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/libmpv-source-20261204.tar.xz)已随 `v0.5.10` 发布，来自[上游归档](https://github.com/getmydia/media_kit_hdr/releases/download/libmpv-source-20261204/libmpv-source-20261204.tar.xz)。SHA-256 为 `9822f7d95a0932607ec54bd05166b1d8519742c3e1699c7ef713cfd826f27ebc`。普通编译、播放和沿用该内核的常规发布都无需下载这份约 1 GiB 的归档。
+
+仅升级应用时，保留 `tools/libmpv_source.py` 中的 `SOURCE_TAG` 和[第三方声明](../THIRD-PARTY-NOTICES.md)中的源码链接。更换内核时按以下步骤更新。
+
+1. 更新 `tools/Bootstrap.ps1` 中的开发包来源、版本和哈希，以及解压后的 DLL 哈希。确认新归档与该 DLL 对应。
+2. 在 `tools/libmpv_source.py` 中把 `SOURCE_TAG` 设为首次采用新内核的应用版本标签（含 `v` 前缀），并更新归档名 `ARCHIVE` 和摘要 `SHA256`。同步更新第三方声明、本页和相关发布资料中的来源、固定下载链接和哈希。
+3. 联网运行 `.\tools\Release.ps1`。只有 `SOURCE_TAG` 与当前项目版本对应，且 GitHub 查询该标签的发布页返回 HTTP 404 时，脚本才会从 `.artifacts\download` 复用缓存或下载源码，校验 SHA-256 后将归档放入发布目录。已有发布页但附件缺失、状态异常或摘要不符时，先核查该发布页和归档。
+4. 将源码归档和其余四个附件一起上传到 `SOURCE_TAG` 对应的发布页。发布后可用 `python .\tools\libmpv_source.py --check-remote` 核对远端附件。后续版本保留该发布页和归档，直接复用固定链接。
 
 ## 失败时如何恢复
 

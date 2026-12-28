@@ -19,25 +19,33 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a three-part project
 $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 & $python -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)"
 if ($LASTEXITCODE) { throw 'Python 3.10 or newer is required.' }
-if (!$Iscc) { $Iscc = & (Join-Path $PSScriptRoot 'Get-InnoSetup.ps1') -Offline:$Offline }
 
-# Keep the matching native source beside downloads, outside the two playable packages.
-$coreName = 'libmpv-source-20261204.tar.xz'
-$coreHash = '9822f7d95a0932607ec54bd05166b1d8519742c3e1699c7ef713cfd826f27ebc'
-$coreUrl = "https://github.com/getmydia/media_kit_hdr/releases/download/libmpv-source-20261204/$coreName"
-$cache = Join-Path $root '.artifacts\download'
-$core = Join-Path $cache $coreName
-if (![IO.File]::Exists($core)) {
-    if ($Offline) { throw "Offline cache miss. Supply $core from $coreUrl" }
-    $null = [IO.Directory]::CreateDirectory($cache)
-    $partial = "$core.part"
-    Write-Host "Fetching $coreName (about 1 GiB) ..."
-    & curl.exe --fail --location --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 90 --continue-at - --output $partial $coreUrl
-    if ($LASTEXITCODE) { throw "Source download interrupted. Rerun to resume, or supply $core." }
-    if ((Get-FileHash -LiteralPath $partial).Hash -ne $coreHash) { throw "Incorrect source archive: $partial" }
-    [IO.File]::Move($partial, $core)
+# Only the first release of a new libmpv build needs its source archive.
+$planArgs = @('--plan')
+if ($Offline) { $planArgs += '--offline' }
+$json = & $python (Join-Path $PSScriptRoot 'libmpv_source.py') @planArgs
+if ($LASTEXITCODE) { throw 'Could not verify the libmpv source release.' }
+$source = $json | ConvertFrom-Json
+if ($source.upload) {
+    $cache = Join-Path $root '.artifacts\download'
+    $core = Join-Path $cache $source.name
+    if (![IO.File]::Exists($core)) {
+        $null = [IO.Directory]::CreateDirectory($cache)
+        $partial = "$core.part"
+        Write-Host "Fetching $($source.name) (about 1 GiB) ..."
+        & curl.exe --fail --location --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 90 --continue-at - --output $partial $source.upstream
+        if ($LASTEXITCODE) { throw "Source download interrupted. Rerun to resume, or supply $core." }
+        if ((Get-FileHash -LiteralPath $partial).Hash -ne $source.sha256) { throw "Incorrect source archive: $partial" }
+        [IO.File]::Move($partial, $core)
+    } elseif ((Get-FileHash -LiteralPath $core).Hash -ne $source.sha256) {
+        throw "Unexpected native source: $core"
+    }
+} elseif ($Offline) {
+    Write-Warning 'Offline reference only. Before publishing, run python tools/libmpv_source.py --check-remote.'
+} else {
+    Write-Host "Verified shared libmpv source: $($source.url)"
 }
-if ((Get-FileHash -LiteralPath $core).Hash -ne $coreHash) { throw "Unexpected native source: $core" }
+if (!$Iscc) { $Iscc = & (Join-Path $PSScriptRoot 'Get-InnoSetup.ps1') -Offline:$Offline }
 
 # Only copy the named, verified files. Other builds and a user's files in dist stay separate.
 $prefix = "LovisPlayer-$version"
@@ -61,15 +69,23 @@ try {
         [IO.File]::Move((Join-Path $stage $file), (Join-Path $ready $file))
         [IO.File]::ReadAllText((Join-Path $stage "$file.sha256")).Trim()
     }
-    [IO.File]::Copy($core, (Join-Path $ready $coreName))
-    $sums += "$coreHash  $coreName"
-    [IO.File]::WriteAllLines((Join-Path $ready 'SHA256SUMS.txt'), [string[]]$sums, [Text.Encoding]::ASCII)
+    if ($source.upload) {
+        [IO.File]::Copy($core, (Join-Path $ready $source.name))
+        $sums += "$($source.sha256)  $($source.name)"
+    } else {
+        # Keep sha256sum -c usable with just this release's downloads.
+        $sums += $source.reference
+    }
+    # GNU sha256sum on Git for Windows treats a trailing CR as part of the file name.
+    $manifest = ($sums -join "`n") + "`n"
+    [IO.File]::WriteAllText((Join-Path $ready 'SHA256SUMS.txt'), $manifest, [Text.Encoding]::ASCII)
     & $python $check --folder $ready --installer --core-source
     if ($LASTEXITCODE) { throw 'Final checksum verification failed.' }
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $folder))
     [IO.Directory]::Move($ready, $folder)
     Write-Host "Local candidate: $folder"
-    Write-Host 'Keep all five files together on the release page.'
+    Write-Host 'Attach the files in this directory and include the following in the release notes:'
+    Write-Host $source.notes
 } finally {
     $actual = (Resolve-Path -LiteralPath $stage).ProviderPath
     if ($actual -eq $stage -and [IO.Path]::GetFileName($actual) -match '^[0-9a-f]{32}$' -and

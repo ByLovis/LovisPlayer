@@ -10,6 +10,9 @@ from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
+import libmpv_source
+from libmpv_source import file_hash
+
 ROOT = Path(__file__).resolve().parents[1]
 VAD = "src/LovisPlayer.Desktop/Assets/ggml-silero-v6.2.0.bin"
 CAPTION_LIBRARIES = {
@@ -43,14 +46,6 @@ REQUIRED = {
     "samples": {"01 章节与双字幕.mkv", "01 章节与双字幕.nfo", "连续播放.m3u", "使用说明.md"},
 }
 EXCLUDED = {".git", ".artifacts", ".worktrees", "obj", "bin", "testresults", "__pycache__"}
-
-
-def file_hash(file: Path) -> str:
-    digest = hashlib.sha256()
-    with file.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def entries(bundle: ZipFile, kind: str) -> dict[str, ZipInfo]:
@@ -152,6 +147,11 @@ def verify(folder: Path, version: str, kind: str, installed: Path | None = None)
                         raise ValueError(f"Installed file differs from ZIP: {path}")
                 print(f"PASS  Installed files identical to ZIP ({len(files)} files)")
         if kind == "source":
+            if b"libmpv_source.py" in bundle.read(files["tools/Release.ps1"]):
+                for helper in ("tools/libmpv_source.py", "tools/test_libmpv_source.py"):
+                    if helper not in files or bundle.read(files[helper]) != (ROOT / helper).read_bytes():
+                        raise ValueError(f"Missing or stale source release tool: {helper}")
+                libmpv_source.check_pins()
             pin = re.search(r"(?m)^\$vadHash = '([a-f0-9]{64})'", build)
             if not pin or hashlib.sha256(bundle.read(files[VAD])).hexdigest() != pin[1]:
                 raise ValueError("Embedded Silero VAD model differs from its pinned version.")
@@ -170,7 +170,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", action="store_true", help="Also check the optional sample archive.")
     parser.add_argument("--installer", action="store_true", help="Check the setup program's digest.")
-    parser.add_argument("--core-source", action="store_true", help="Verify the matching libmpv source archive.")
+    parser.add_argument("--core-source", action="store_true", help="Verify the local libmpv source or pinned reference.")
     parser.add_argument("--installed", type=Path, help="Compare the installed files with the verified ZIP.")
     parser.add_argument("--folder", type=Path, default=ROOT / "dist")
     options = parser.parse_args()
@@ -189,12 +189,9 @@ def main() -> None:
                     raise ValueError(f"Invalid installer: {setup.name}")
             print(f"PASS  {setup.name}  {digest}")
         if options.core_source:
-            release = (ROOT / "tools/Release.ps1").read_text("utf-8-sig")
-            name = re.search(r"(?m)^\$coreName = '(libmpv-source-[0-9]{8}\.tar\.xz)'", release)
-            pin = re.search(r"(?m)^\$coreHash = '([a-fA-F0-9]{64})'", release)
-            if not name or not pin or verify_hash(options.folder / name[1]) != pin[1].lower():
-                raise ValueError("Missing or incorrect native source archive.")
-            print(f"PASS  {name[1]}  {pin[1]}")
+            libmpv_source.check_pins()
+            libmpv_source.verify_source(options.folder, version)
+            print(f"PASS  libmpv source manifest  {libmpv_source.URL}")
     except (BadZipFile, OSError, ValueError, ET.ParseError) as exc:
         parser.exit(1, f"FAIL  {exc}\n")
 
