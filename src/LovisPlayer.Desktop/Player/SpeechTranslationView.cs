@@ -1,4 +1,7 @@
 using System.Windows.Automation;
+using System.Windows.Media.Effects;
+using LovisPlayer.Playback;
+using SubtitleLayout = LovisPlayer.Playback.BilingualSubtitleLayout;
 
 namespace LovisPlayer.Desktop;
 
@@ -7,8 +10,8 @@ internal sealed partial class PlayerWindow
     private bool _speechTranslationOnly, _speechTranslationFailed;
     private string _speechTranslationNote = "";
     private TextBlock? _speechTranslationStatus, _speechText, _speechTranslatedText;
-    private Border? _speechBox;
-    private (double Width, double Height, double Scale, double Reserved, bool Top, bool Hud, bool Translated, bool Dual)? _speechLayout;
+    private Grid? _speechBox;
+    private (VideoViewport Viewport, Size Size, double Scale, int Position, bool Translated, bool Dual)? _speechLayout;
 
     private void SpeechTranslationControls()
     {
@@ -101,15 +104,28 @@ internal sealed partial class PlayerWindow
             _speechText.TextAlignment = _speechTranslatedText.TextAlignment = TextAlignment.Center;
             AutomationProperties.SetName(_speechText, "实时字幕文本");
             AutomationProperties.SetName(_speechTranslatedText, "实时字幕译文");
-            _speechBox = new Border
+            var lines = Column(_speechTranslatedText, _speechText);
+            lines.HorizontalAlignment = HorizontalAlignment.Center;
+            _speechText.FontFamily = _speechTranslatedText.FontFamily = new FontFamily(SubtitleLayout.Font);
+            TextOptions.SetTextFormattingMode(lines, TextFormattingMode.Ideal);
+            // Zero offset leaves a thin, symmetric edge around the glyphs only.
+            var edge = new DropShadowEffect
             {
-                IsHitTestVisible = false,
-                Child = Column(_speechTranslatedText, _speechText),
-                Background = ColorOf("#B0000000"),
-                Padding = new(12, 4, 12, 5),
-                CornerRadius = new(6),
-                HorizontalAlignment = HorizontalAlignment.Center
+                Color = Colors.Black,
+                Opacity = .92,
+                BlurRadius = 2,
+                ShadowDepth = 0
             };
+            edge.Freeze();
+            lines.Effect = edge;
+            Grid.SetRow(lines, 1);
+            // Divide only the space left by the actual lines. A one-line subtitle
+            // never reserves another row for a hidden or pending translation.
+            _speechBox = new Grid { IsHitTestVisible = false };
+            _speechBox.RowDefinitions.Add(new());
+            _speechBox.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            _speechBox.RowDefinitions.Add(new());
+            _speechBox.Children.Add(lines);
             _ui.LayerRoot.Children.Insert(_ui.LayerRoot.Children.IndexOf(_ui.HudChrome), _speechBox);
         }
 
@@ -121,26 +137,34 @@ internal sealed partial class PlayerWindow
         if (_speechTranslatedText!.Text != result) _speechTranslatedText.Text = result;
         _speechBox.Visibility = Visibility.Visible;
 
-        bool top = SubtitlesEnabled && State.Tracks.Any(t => t.Type == "sub" && t.Selected);
-        double height = _ui.ActualHeight, width = _ui.ActualWidth, scale = Settings.SubtitleScale;
-        bool hud = _ui.Bottom.IsVisible;
-        // Centre the subtitles in the visible part of the video while a drawer is open.
-        double reserved = _ui.Drawer.IsVisible ? _ui.Drawer.Width + _ui.Drawer.Margin.Right : 0;
-        if (width - reserved < 160) reserved = 0;
-        var layout = (width, height, scale, reserved, top, hud, translated, dual);
+        var state = State;
+        var vp = state.Viewport;
+        int position = SubtitlesEnabled && state.Tracks.Any(t => t.Type == "sub" && t.Selected)
+            ? 1 : SubtitleLayout.Position(Settings.SubtitlePosition);
+        var size = _ui.LayerRoot.RenderSize;
+        double scale = Settings.SubtitleScale;
+        var layout = (vp, size, scale, position, translated, dual);
         if (_speechLayout == layout) return;
         _speechLayout = layout;
-        double inset = hud ? Math.Min(height * .30, top ? 82 : 125) : height * .07;
-        _speechBox.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-        _speechBox.Margin = new(16, top ? inset : 0, reserved + 16, top ? 0 : inset);
-        _speechBox.MaxWidth = Math.Max(48, (width - reserved) * .86);
-        double size = Math.Clamp(height * .044 * scale, 15, 64);
+
+        // mpv reports physical pixels. Map the visible picture into overlay DIPs
+        // so neither letterboxing, the controls nor an open drawer move the text.
+        double x = vp.Width > 0 && vp.PictureWidth > 0 ? size.Width / vp.Width : 0;
+        double y = vp.Height > 0 && vp.PictureHeight > 0 ? size.Height / vp.Height : 0;
+        double left = Math.Max(0, vp.Left * x), right = Math.Max(0, vp.Right * x);
+        double top = Math.Max(0, vp.Top * y), bottom = Math.Max(0, vp.Bottom * y);
+        double side = Math.Max(0, size.Width - left - right) * SubtitleLayout.HorizontalInset;
+        double height = Math.Max(0, size.Height - top - bottom);
+        _speechBox.Margin = new(left + side, top, right + side, bottom);
+        _speechBox.RowDefinitions[0].Height = new(position, GridUnitType.Star);
+        _speechBox.RowDefinitions[2].Height = new(100 - position, GridUnitType.Star);
+        double font = Math.Clamp(height * SubtitleLayout.TargetEm * scale, 9, 320);
         _speechTranslatedText.Visibility = translated ? Visibility.Visible : Visibility.Collapsed;
-        _speechTranslatedText.FontSize = size;
-        _speechTranslatedText.MaxHeight = Math.Max(28, height * (dual ? .24 : .40));
+        _speechTranslatedText.FontSize = font;
+        _speechTranslatedText.MaxHeight = Math.Max(font * 1.35, height * (dual ? .24 : .40));
         _speechText.Visibility = translated && !dual ? Visibility.Collapsed : Visibility.Visible;
         _speechText.Foreground = ColorOf(dual ? "#FFED34" : "#FFFFFF");
-        _speechText.FontSize = dual ? Math.Max(13, size * .74) : size;
-        _speechText.MaxHeight = Math.Max(24, height * (dual ? .18 : .40));
+        _speechText.FontSize = dual ? Math.Max(8, font * SubtitleLayout.SourceRatio) : font;
+        _speechText.MaxHeight = Math.Max(_speechText.FontSize * 1.35, height * (dual ? .18 : .40));
     }
 }

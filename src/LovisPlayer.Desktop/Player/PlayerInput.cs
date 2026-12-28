@@ -480,6 +480,7 @@ internal sealed partial class PlayerWindow
         if (_subtitleToggle != null) _subtitleToggle.IsChecked = enabled;
         string visibility = enabled ? "yes" : "no";
         string prefix = _session?.LocalSubtitleVisibility == true ? "file-local-options/" : "";
+        if (TranslationActive) return Engine.SetAsync(prefix + "sub-visibility", visibility);
         return Task.WhenAll(Engine.SetAsync(prefix + "sub-visibility", visibility),
             Engine.SetAsync(prefix + "secondary-sub-visibility", visibility));
     }

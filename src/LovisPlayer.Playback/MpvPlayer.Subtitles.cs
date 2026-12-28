@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using LovisPlayer.Core;
+using Layout = LovisPlayer.Playback.BilingualSubtitleLayout;
 using Native = LovisPlayer.Playback.MpvNative;
 
 namespace LovisPlayer.Playback;
@@ -32,18 +33,18 @@ public sealed partial class MpvPlayer
     // Make the change in one worker turn. Only the new, already validated in-memory track is
     // added synchronously. The source, network service and disk never block the playback worker.
     public async Task ApplyTranslationAsync(long loadId, int sourceId, IReadOnlyList<SubtitleCue> cues,
-        string[] translations, string language, CancellationToken ct)
+        string[] translations, string language, CancellationToken ct, bool partial = false)
     {
-        string file = await Task.Run(() => TranslationAss(cues, translations), ct).ConfigureAwait(false);
+        string file = await Task.Run(() => TranslationAss(cues, translations, partial), ct).ConfigureAwait(false);
         await Invoke(() =>
         {
             ct.ThrowIfCancellationRequested();
             var load = RequireSubtitle(loadId, sourceId);
             var prior = load.Translation;
             var previous = new Dictionary<string, string>();
-            foreach (string option in new[] { "sid", "secondary-sid", "sub-ass-override", "secondary-sub-ass-override",
+            foreach (string option in new[] { "sid", "secondary-sid", "sub-ass-override", "secondary-sub-visibility",
                          "sub-ass-force-margins", "sub-ass-scale-with-window",
-                         "sub-color", "sub-margin-y", "sub-pos", "secondary-sub-pos", "secondary-sub-scale", "secondary-sub-delay" })
+                         "sub-margin-y", "sub-pos", "secondary-sub-pos", "secondary-sub-scale", "secondary-sub-delay" })
                 previous[option] = Native.Get(_handle, option) ?? throw new MpvException(-10);
             string title = $"AI 翻译 · {language}";
             int count = (int)Native.Number(_handle, "track-list/count");
@@ -64,13 +65,14 @@ public sealed partial class MpvPlayer
                 if (prior == null)
                 {
                     Local("sub-ass-override", "scale");
-                    Local("secondary-sub-ass-override", "strip");
-                    // Both lanes must agree on the height and baseline, even with letterboxing.
-                    Local("sub-ass-force-margins", "yes");
-                    Local("sub-ass-scale-with-window", "yes");
-                    Local("sub-color", "#FFED34");
+                    // Keep the original selected for secondary-sub-lines on refresh.
+                    // The generated ASS paints both languages in a single layout pass.
+                    Local("secondary-sub-visibility", "no");
+                    Local("sub-ass-force-margins", "no");
+                    Local("sub-ass-scale-with-window", "no");
                     Local("sub-margin-y", "0");
-                    string position = Math.Clamp(Native.Number(_handle, "sub-pos"), 40, 100)
+                    int placement = (int)Math.Round(Native.Number(_handle, "sub-pos"));
+                    string position = Math.Clamp(Layout.Position(placement), 40, 100)
                         .ToString(CultureInfo.InvariantCulture);
                     Local("sub-pos", position);
                     Local("secondary-sub-pos", position);
@@ -96,6 +98,9 @@ public sealed partial class MpvPlayer
     public Task ClearTranslationAsync(long loadId) => Invoke(() =>
     {
         if (_state.LoadId != loadId || !_state.Loaded || _current?.Translation is not { } pair) return;
+        // The visibility shortcut controls only the combined track during translation.
+        // Do not bring an older secondary track back on screen while subtitles are hidden.
+        if (Native.Get(_handle, "sub-visibility") == "no") pair.Original["secondary-sub-visibility"] = "no";
         RestoreSubtitles(pair.Original);
         _current.Translation = null;
         RemoveTranslation(pair.Id);
@@ -115,31 +120,32 @@ public sealed partial class MpvPlayer
     private void RemoveTranslation(int id) =>
         Native.Execute(_handle, "sub-remove", id.ToString(CultureInfo.InvariantCulture));
 
-    internal static string TranslationAss(IReadOnlyList<SubtitleCue> cues, string[] translations)
+    internal static string TranslationAss(IReadOnlyList<SubtitleCue> cues, string[] translations, bool partial = false)
     {
         SubtitleCue.Validate(cues);
-        if (translations.Length != cues.Count || translations.Any(t => string.IsNullOrWhiteSpace(t) ||
-            t.Length > SubtitleCue.MaxLength || t.Contains('\0'))) throw new InvalidDataException("翻译字幕不完整。");
-        var file = new StringBuilder("""
+        if (translations.Length != cues.Count || translations.Any(t => string.IsNullOrEmpty(t) ? !partial :
+            t.Length > SubtitleCue.MaxLength || string.IsNullOrWhiteSpace(t) || t.Contains('\0')))
+            throw new InvalidDataException("翻译字幕不完整。");
+        var file = new StringBuilder($"""
             [Script Info]
             ScriptType: v4.00+
             PlayResX: 1280
-            PlayResY: 720
+            PlayResY: {Layout.CanvasHeight}
             WrapStyle: 0
             ScaledBorderAndShadow: yes
 
             [V4+ Styles]
             Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-            Style: Default,Microsoft YaHei UI,52,&H00F9F8F6,&H00FFFFFF,&H20000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1.5,2,19,19,0,1
-            Style: Space,Microsoft YaHei UI,38,&HFFFFFFFF,&HFFFFFFFF,&HFF000000,&HFF000000,0,0,0,0,100,100,0,0,1,0,0,2,19,19,0,1
+            Style: Default,{Layout.Font},{Layout.TargetHeight},&H00F9F8F6,&H00FFFFFF,&H30000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.4,0,2,{Layout.SideMargin},{Layout.SideMargin},0,1
+            Style: Source,{Layout.Font},{Layout.SourceHeight},&H0034EDFF,&H00FFFFFF,&H30000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.15,0,2,{Layout.SideMargin},{Layout.SideMargin},0,1
 
             [Events]
             Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
             """);
         static string Time(int cs) => FormattableString.Invariant($"{cs / 360000}:{cs / 6000 % 60:00}:{cs / 100 % 60:00}.{cs % 100:00}");
-        // ASS has centisecond precision. Split overlapping cues at each boundary so a second
-        // speaker or sign cannot collide with the original dialogue on the other track.
+        // Split overlapping cues at centisecond boundaries. A single event groups all
+        // translations above all originals, even for simultaneous speakers or signs.
         static int Cs(int ms) => ms / 10 + (ms % 10 >= 5 ? 1 : 0);
         var changes = new List<(int Time, int Cue, bool Start)>(cues.Count * 2);
         for (int i = 0; i < cues.Count; i++)
@@ -157,10 +163,17 @@ public sealed partial class MpvPlayer
                 if (active.Count > 64 || file.Length > 16_000_000)
                     throw new InvalidDataException("重叠字幕或排版数据过多，请换一条文字字幕。");
                 file.Append("Dialogue: 0,").Append(Time(previous)).Append(',').Append(Time(time)).Append(",Default,,0,0,0,,");
-                file.AppendJoin(@"\N", active.Select(i => Plain(translations[i])));
-                // The real second track paints the original. Reserve its wrapped height in the
-                // same font so long lines and zoom do not cover the translation.
-                file.Append(@"\N{\rSpace\alpha&HFF&}").AppendJoin(@"\N", active.Select(i => Plain(cues[i].Text))).AppendLine();
+                bool translated = false;
+                foreach (int i in active)
+                {
+                    if (string.IsNullOrEmpty(translations[i])) continue;
+                    if (translated) file.Append(@"\N");
+                    file.Append(Plain(translations[i]));
+                    translated = true;
+                }
+                // Pending cues show the original alone, without a blank translation row.
+                if (translated) file.Append(@"\N{\rSource}");
+                file.AppendJoin(@"\N", active.Select(i => Plain(cues[i].Text))).AppendLine();
             }
             if (start) active.Add(index);
             else active.Remove(index);
@@ -173,7 +186,9 @@ public sealed partial class MpvPlayer
     {
         // Escape before introducing our own ASS tags. An arbitrary dialogue line cannot set
         // the position, inject another event or change the style of subsequent lines.
-        string text = value.Replace('\\', '＼').Replace('{', '｛').Replace('}', '｝').ReplaceLineEndings(@"\N");
+        string text = value.Trim().Replace('\\', '＼').Replace('{', '｛').Replace('}', '｝').ReplaceLineEndings("\n");
+        if (text.Contains('\n'))
+            text = string.Join(@"\N", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         if (text.Length <= 8) return text;
         // Native ASS wraps only at spaces. A nearly zero-width space provides a soft break
         // for unspaced CJK dialogue without forcing a fixed line length at normal zoom.

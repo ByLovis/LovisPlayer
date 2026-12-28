@@ -425,7 +425,7 @@ internal static partial class Program
                 try
                 {
                     if (!OffscreenSheets.Hidden(dialog)) throw new TestFailure("Translation dialog is on the desktop.");
-                    var language = Descendants<ComboBox>(dialog).Single();
+                    var language = Descendants<ComboBox>(dialog).Single(c => AutomationProperties.GetName(c) == "目标语言");
                     if (language.SelectedIndex != 0 || !language.Text.Contains("简体中文"))
                         throw new TestFailure("Wrong default UI language.");
                     dialog.Opacity = 1;

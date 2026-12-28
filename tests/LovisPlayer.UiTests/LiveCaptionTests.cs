@@ -191,17 +191,29 @@ internal static class LiveCaptionTests
         var size = (player.Width, player.Height);
         player.Width = 780;
         player.Height = 510;
-        bool FitsBesideDrawer()
+        bool AnchoredToPicture()
         {
-            if (ui.ActualWidth > 820 || Caption() is not { } original || Translated() is not { } translated)
+            var vp = player.State.Viewport;
+            if (ui.ActualWidth > 820 || vp is not { Width: > 0, Height: > 0, PictureWidth: > 0, PictureHeight: > 0 } ||
+                Caption() is not { IsVisible: true } original || Translated() is not { IsVisible: true } translated)
                 return false;
             ui.UpdateLayout();
-            var edge = ui.Drawer.TranslatePoint(new Point(), ui).X;
-            return new[] { original, translated }.All(line => line.IsVisible && line.ActualWidth > 0 &&
-                line.TranslatePoint(new Point(line.ActualWidth, 0), ui).X < edge);
+            double middle = ui.ActualWidth * (vp.Left + vp.PictureWidth * .5) / vp.Width;
+            double bottom = ui.ActualHeight * (vp.Height - vp.Bottom) / vp.Height;
+            double height = ui.ActualHeight * vp.PictureHeight / vp.Height;
+            var upper = translated.TranslatePoint(new(translated.ActualWidth / 2, translated.ActualHeight), ui.LayerRoot);
+            var lower = original.TranslatePoint(new(original.ActualWidth / 2, original.ActualHeight), ui.LayerRoot);
+            return Math.Abs(upper.X - middle) < 2 && Math.Abs(lower.X - middle) < 2 &&
+                upper.Y <= lower.Y - original.ActualHeight + 1 && Math.Abs(bottom - lower.Y - height * .01) < 3 &&
+                Math.Abs(translated.FontSize - height * BilingualSubtitleLayout.TargetEm) < .1 &&
+                Math.Abs(original.FontSize - translated.FontSize * BilingualSubtitleLayout.SourceRatio) < .1;
         }
-        await UntilAsync(FitsBesideDrawer, "caption layout beside narrow drawer");
+        await UntilAsync(AnchoredToPicture, "picture-relative captions with the drawer open");
         await Program.CaptureAsync(ui, "speech-compact");
+        Click(ui.CloseDrawer);
+        await Task.Delay(300);
+        if (!AnchoredToPicture()) throw new InvalidOperationException("Closing the drawer moved the captions.");
+        Open();
         (player.Width, player.Height) = size;
         Mode().SelectedIndex = 1;
         await UntilAsync(() => Caption() is not { IsVisible: true } && HasTranslation(), "translated speech only");

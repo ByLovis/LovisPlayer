@@ -8,7 +8,7 @@ namespace LovisPlayer.Core;
 public sealed record SubtitleContext(string? Background, IReadOnlyDictionary<string, string>? Glossary = null);
 public sealed record SubtitleTranslation(string[] Lines, IReadOnlyDictionary<string, string> Glossary);
 
-/// <summary>One sequential conversation per track. Only explicitly selected subtitle text and context cross the wire.</summary>
+/// <summary>Bounded, playhead-aware translation. Only explicitly selected subtitle text and context cross the wire.</summary>
 public sealed class SubtitleTranslator(HttpClient http)
 {
     private const int BatchSize = 60;
@@ -59,8 +59,22 @@ public sealed class SubtitleTranslator(HttpClient http)
         }
     };
 
-    public async Task<SubtitleTranslation> TranslateAsync(SubtitleTranslationOptions options, string uiLanguage,
-        IReadOnlyList<SubtitleCue> cues, SubtitleContext? context, IProgress<int>? progress, CancellationToken ct)
+    // The playback reader publishes only completed batches. It owns the single
+    // result array and glossary, so concurrent HTTP completions never race the UI.
+    private readonly record struct Batch(int Start, int Count, bool Retry = false);
+
+    public Task<SubtitleTranslation> TranslateAsync(SubtitleTranslationOptions options, string uiLanguage,
+        IReadOnlyList<SubtitleCue> cues, SubtitleContext? context, IProgress<int>? progress, CancellationToken ct) =>
+        TranslateCoreAsync(options, uiLanguage, cues, context, progress, null, null, ct);
+
+    public Task<SubtitleTranslation> TranslateProgressiveAsync(SubtitleTranslationOptions options, string uiLanguage,
+        IReadOnlyList<SubtitleCue> cues, SubtitleContext? context, Func<int> positionMs,
+        Func<string[], int, Task> publish, CancellationToken ct) =>
+        TranslateCoreAsync(options, uiLanguage, cues, context, null, positionMs, publish, ct);
+
+    private async Task<SubtitleTranslation> TranslateCoreAsync(SubtitleTranslationOptions options, string uiLanguage,
+        IReadOnlyList<SubtitleCue> cues, SubtitleContext? context, IProgress<int>? progress, Func<int>? positionMs,
+        Func<string[], int, Task>? publish, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         options.Validate();
@@ -68,54 +82,94 @@ public sealed class SubtitleTranslator(HttpClient http)
         Uri endpoint = options.ChatEndpoint();
         string target = options.Target(uiLanguage);
         var output = new string[cues.Count];
+        Array.Fill(output, "");
         var terms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (options.IncludeContext && context?.Glossary is { } saved)
             foreach (var (name, localized) in saved.Take(MaxTerms))
                 if (IsTerm(name) && IsTerm(localized)) terms.TryAdd(name, localized);
-        int offset = 0;
-        while (offset < cues.Count)
-        {
-            int count = 0, length = 0;
-            while (offset + count < cues.Count && count < BatchSize)
-            {
-                length += cues[offset + count].Text.Length;
-                if (length > BatchCharacters && count > 0) break;
-                count++;
-            }
 
-            // If a model truncates or drops an ID, retry a smaller range without accepting partial text.
-            for (int attempt = 0; ; attempt++)
+        // A short batch at the playhead gets on screen quickly. Remaining work
+        // uses larger batches, and seeks reprioritise work that hasn't started yet.
+        int limit = publish == null ? 1 : Math.Clamp(options.Concurrency, 1, 6);
+        var waiting = new List<Batch>();
+        int focus = 0, position = positionMs?.Invoke() ?? 0;
+        while (focus + 1 < cues.Count && cues[focus].EndMs <= position) focus++;
+        if (focus == cues.Count - 1 && cues[focus].EndMs <= position) focus = 0;
+        for (int start = 0; start < cues.Count;)
+        {
+            int size = publish == null ? BatchSize : start == focus && cues.Count > 4 ? 2 : 32;
+            int end = Math.Min(start + size, start < focus ? focus : cues.Count);
+            int length = cues[start].Text.Length, i = start + 1;
+            while (i < end && (length += cues[i].Text.Length) <= BatchCharacters) i++;
+            waiting.Add(new(start, i - start));
+            start = i;
+        }
+
+        using var group = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var running = new Dictionary<Task<byte[]>, Batch>();
+        int done = 0;
+        try
+        {
+            while (running.Count != 0 || waiting.Count != 0)
             {
                 ct.ThrowIfCancellationRequested();
-                var input = new
+                position = positionMs?.Invoke() ?? 0;
+                while (running.Count < limit && waiting.Count != 0)
                 {
-                    targetLanguage = target,
-                    background = options.IncludeContext ? context?.Background : null,
-                    glossary = RelevantTerms(terms, cues, offset, count),
-                    previous = Neighbors(cues, output, offset, -1, 16, 2400),
-                    cues = Enumerable.Range(offset, count).Select(i => new
+                    int next = position <= 0 ? 0 : waiting.FindIndex(b => cues[b.Start + b.Count - 1].EndMs > position);
+                    if (next < 0) next = 0;
+                    var batch = waiting[next];
+                    waiting.RemoveAt(next);
+                    var (offset, count, _) = batch;
+                    var input = new
                     {
-                        id = i + 1,
-                        durationMs = cues[i].EndMs - cues[i].StartMs,
-                        text = cues[i].Text
-                    }),
-                    upcoming = Neighbors(cues, output, offset + count - 1, 1, 8, 1200)
-                };
-                string payload = JsonSerializer.Serialize(input, Json);
+                        targetLanguage = target,
+                        background = options.IncludeContext ? context?.Background : null,
+                        glossary = RelevantTerms(terms, cues, offset, count),
+                        previous = Neighbors(cues, output, offset, -1, 16, 2400),
+                        cues = Enumerable.Range(offset, count).Select(i => new
+                        {
+                            id = i + 1,
+                            durationMs = cues[i].EndMs - cues[i].StartMs,
+                            text = cues[i].Text
+                        }),
+                        upcoming = Neighbors(cues, output, offset + count - 1, 1, 8, 1200)
+                    };
+                    string payload = JsonSerializer.Serialize(input, Json);
+                    var request = CompleteAsync(endpoint, options, payload, group.Token);
+                    running.Add(request, batch);
+                    if (request.IsFaulted || request.IsCanceled) break;
+                }
+                var completed = await Task.WhenAny(running.Keys);
+                running.Remove(completed, out var current);
+                byte[] response = await completed;
+                ct.ThrowIfCancellationRequested();
                 try
                 {
-                    byte[] response = await CompleteAsync(endpoint, options, payload, ct).ConfigureAwait(false);
-                    ReadBatch(response, cues, offset, count, output, terms);
-                    break;
+                    ReadBatch(response, cues, current.Start, current.Count, output, terms);
                 }
                 catch (JsonException)
                 {
-                    if (attempt == 1) throw new ServiceException("模型返回的译文格式不完整，请更换模型或重试。");
-                    count = Math.Max(1, count / 2);
+                    if (current.Retry) throw new ServiceException("模型返回的译文格式不完整，请更换模型或重试。");
+                    int half = Math.Max(1, current.Count / 2);
+                    if (half < current.Count) waiting.Add(new(current.Start + half, current.Count - half));
+                    waiting.Add(new(current.Start, half, true));
+                    waiting.Sort((a, b) => a.Start.CompareTo(b.Start));
+                    continue;
                 }
+                done += current.Count;
+                progress?.Report(done);
+                if (publish != null && done < cues.Count) await publish(output, done);
             }
-            offset += count;
-            progress?.Report(offset);
+        }
+        finally
+        {
+            if (running.Count > 0)
+            {
+                group.Cancel();
+                // Observe late errors without delaying the track switch.
+                await ((Task)Task.WhenAll(running.Keys)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
         }
         ct.ThrowIfCancellationRequested();
         return new(output, terms);
@@ -151,7 +205,7 @@ public sealed class SubtitleTranslator(HttpClient http)
             string text = cues[i].Text;
             budget -= text.Length + (output[i]?.Length ?? 0);
             if (budget < 0) break;
-            lines.Add(direction < 0 ? new { text, translation = output[i] } : text);
+            lines.Add(direction < 0 ? new { text, translation = string.IsNullOrEmpty(output[i]) ? null : output[i] } : text);
         }
         if (direction < 0) lines.Reverse();
         return lines;

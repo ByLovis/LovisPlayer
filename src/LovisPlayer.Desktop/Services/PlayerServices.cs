@@ -11,6 +11,7 @@ internal sealed class PlayerServices : IDisposable
     public HttpClient UpdatesHttp => _updatesHttp ??= Endpoints.Client(TimeSpan.FromSeconds(10));
     private readonly HttpClient _translationHttp;
     public SubtitleTranslator Translator { get; }
+    public SubtitleModelCatalog SubtitleModels { get; }
     public SubtitleCache SubtitleCache { get; }
     public FileLibrary Files { get; }
     internal Func<MediaRelay> CreateRelay { get; init; } = () => new MediaRelay();
@@ -28,6 +29,7 @@ internal sealed class PlayerServices : IDisposable
         CommentsHttp = commentsHttp ?? Endpoints.Client(TimeSpan.FromSeconds(45));
         _translationHttp = translationHttp ?? Endpoints.Client(TimeSpan.FromMinutes(2));
         Translator = new(_translationHttp);
+        SubtitleModels = new(_translationHttp);
         Store = new(directory);
         SubtitleCache = new(Path.Combine(Store.DirectoryPath, "translations"));
         Files = new(Http, SaveCredentialsAsync);

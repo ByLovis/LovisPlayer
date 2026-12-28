@@ -100,6 +100,8 @@ public sealed partial class MpvPlayer : IAsyncDisposable
         return _current.Ready.Task;
     }).Unwrap();
 
+    internal Task<PreviewFrame> CaptureWindowAsync() => Invoke(() => Native.Capture(_handle, window: true));
+
     public Task CommandAsync(params string[] args)
     {
         if (args.Length == 0) throw new ArgumentException("播放命令不能为空。", nameof(args));

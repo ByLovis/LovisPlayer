@@ -180,9 +180,9 @@ internal static partial class MpvNative
         Check(Command(handle, args.Values));
     }
 
-    public static PreviewFrame Capture(nint handle)
+    public static PreviewFrame Capture(nint handle, bool window = false)
     {
-        using var args = new Arguments(["screenshot-raw", "video", "bgr0"]);
+        using var args = new Arguments(["screenshot-raw", window ? "window" : "video", "bgr0"]);
         Check(CommandResult(handle, args.Values, out var node));
         try
         {

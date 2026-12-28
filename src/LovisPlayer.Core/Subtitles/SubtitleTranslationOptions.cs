@@ -12,6 +12,7 @@ public sealed class SubtitleTranslationOptions
     public string ApiKey { get; init; } = "";
     public string TargetLanguage { get; init; } = "";
     public bool IncludeContext { get; init; } = true;
+    public int Concurrency { get; init; } = 3;
 
     [JsonIgnore] public bool Configured => !string.IsNullOrWhiteSpace(Endpoint) && !string.IsNullOrWhiteSpace(Model);
 

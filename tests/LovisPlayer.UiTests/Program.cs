@@ -63,6 +63,21 @@ internal static partial class Program
                 else if (args is ["--driver-host", ..]) throw new TestFailure("Usage: --driver-host [player]");
                 else if (args is ["--live-captions", _, _, _] or ["--live-captions", _, _, _, "--capture", _])
                     await LiveCaptionTests.RunAsync(args[1], args[2], args[3]);
+                else if (args is ["--stream-translation", _, _, "--speech", var speechModel])
+                    await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), "--speech", speechModel);
+                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance"])
+                    await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args.Last());
+                else if (args is ["--live-models"])
+                {
+                    var root = Directory.CreateTempSubdirectory("LovisPlayer-real-catalog-");
+                    try
+                    {
+                        using var app = new PlayerServices(root.FullName);
+                        app.Settings.SubtitleTranslation = new() { Endpoint = SubtitleTranslationOptions.OpenAiBase };
+                        await StreamModelChecks.RunAsync(app);
+                    }
+                    finally { root.Delete(recursive: true); }
+                }
                 else if (args is ["--caption-checks"])
                 {
                     await CaptionChecksAsync();
@@ -122,7 +137,8 @@ internal static partial class Program
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine((live || args is ["--danmu-render"]) && ex is not TestFailure ? ex.GetType().Name : ex.Message);
+                Console.Error.WriteLine((live || args is ["--danmu-render"] or ["--stream-translation", ..] or ["--live-models"])
+                    && ex is not TestFailure ? ex.GetType().Name : ex.Message);
                 Console.Error.WriteLine(ex.StackTrace);
             }
             finally { pulse.Stop(); wpf.Shutdown(result); }

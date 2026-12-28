@@ -48,8 +48,14 @@ internal static partial class EngineTests
         string overlap = MpvPlayer.TranslationAss([new(150, 2305, "The station"), new(1080, 3600, "Will you come back?")],
             ["车站", "你会回来吗？"]);
         Check(overlap.Split('\n').Count(line => line.StartsWith("Dialogue:")) == 3 &&
-            overlap.Contains("0:00:01.08,0:00:02.31") && overlap.Contains(@"车站\N你会回来吗？\N{\rSpace\alpha&HFF&}The station\NWill you come back?"),
-            "overlapping lines must reserve the full height of the source track");
+            overlap.Contains("0:00:01.08,0:00:02.31") && overlap.Contains(@"车站\N你会回来吗？\N{\rSource}The station\NWill you come back?"),
+            "overlapping translations must share one layout above all source lines");
+        var preview = MpvPlayer.TranslationAss([new(0, 1000, "First"), new(1500, 2500, "Second")],
+            ["\n第一句\n\n", ""], partial: true).Split('\n').Where(l => l.StartsWith("Dialogue:")).Select(l => l.TrimEnd()).ToArray();
+        Check(preview.Length == 2 && preview[0].EndsWith(@"第一句\N{\rSource}First") &&
+            preview[1].EndsWith(",,Second") && !preview[1].Contains(@"\N"),
+            "an untranslated cue must have exactly one visible row and no spacer");
+        await Expect<InvalidDataException>(() => Task.Run(() => MpvPlayer.TranslationAss(cues, [lines[0], ""])));
         await using var engine = new MpvPlayer(0, new() { PlainTextAss = true, SecondarySubtitlePosition = 21 });
         await engine.LoadAsync(sample.Video, 2).WaitAsync(Limit);
         await engine.SetAsync("pause", "yes");
@@ -65,8 +71,8 @@ internal static partial class EngineTests
         await engine.ApplyTranslationAsync(load, 1, cues, lines, "zh-CN", ct).WaitAsync(Limit);
         Check(engine.Snapshot.Tracks.Any(t => t.Translated && t.Selected && !t.Secondary) &&
             engine.Snapshot.Tracks.Any(t => t.Title == "Source" && t.Secondary), "incorrect bilingual lane selection");
-        Check((await engine.GetAsync("sub-text"))?.StartsWith("抬头看。") == true &&
-            await engine.GetAsync("secondary-sub-text") == "Look up.", "bilingual cue did not appear at current position");
+        Check((await engine.GetAsync("sub-text"))?.ReplaceLineEndings("\n") == "抬头看。\nLook up." &&
+            await engine.GetAsync("secondary-sub-visibility") == "no", "bilingual cue must appear only on the combined track");
         Check((await engine.ReadExternalSubtitlesAsync(load, 1, ct)).SequenceEqual(cues), "refresh read its own translation");
         await engine.ApplyTranslationAsync(load, 1, cues, ["看上面。", lines[1]], "zh-CN", ct).WaitAsync(Limit);
         Check(engine.Snapshot.Tracks.Count(t => t.Type == "sub") == 3 && engine.Snapshot.Paused &&
@@ -75,7 +81,8 @@ internal static partial class EngineTests
         await Expect<OperationCanceledException>(() => engine.ApplyTranslationAsync(load + 1, 1, cues, lines, "zh-CN", ct));
         await engine.ClearTranslationAsync(load);
         Check(engine.Snapshot.Tracks.Count(t => t.Type == "sub") == 2 && await engine.GetAsync("sid") == "1" &&
-            await engine.GetAsync("secondary-sid") == "2" && await engine.GetAsync("sub-ass-override") == "strip" &&
+            await engine.GetAsync("secondary-sid") == "2" && await engine.GetAsync("secondary-sub-visibility") == "yes" &&
+            await engine.GetAsync("sub-ass-override") == "strip" &&
             await engine.GetAsync("sub-ass-force-margins") == "no" && await engine.GetAsync("sub-ass-scale-with-window") == "no" &&
             await engine.GetAsync("secondary-sub-pos") == "21.000000", "restoring original lanes and text style");
         await engine.ApplyTranslationAsync(load, 1, cues, lines, "zh-CN", ct);

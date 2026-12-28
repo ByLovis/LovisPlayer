@@ -26,15 +26,22 @@ internal static class SubtitleTranslationDialog
         var password = new PasswordBox { MaxLength = 4096, Password = current.ApiKey };
         bool keyEdited = false;
         password.PasswordChanged += (_, _) => keyEdited = true;
-        var model = Field(current.Model, "翻译模型");
-        model.MaxLength = 160;
         dialog.Body.Children.Add(Labeled("翻译接口地址", endpoint,
             "使用兼容 OpenAI 的基础地址或完整的 /chat/completions 地址。清空地址并保存可停用服务。"));
         string keyHint = SubtitleTranslationOptions.HasOpenAiKey
             ? "已检测到 OPENAI_API_KEY，仅在 OpenAI 官方接口留空时使用。"
             : "仅 OpenAI 官方接口可在留空时读取 OPENAI_API_KEY。";
         dialog.Body.Children.Add(Labeled("API 密钥", password, "手动填写的密钥由当前 Windows 账号加密保存。" + keyHint));
-        dialog.Body.Children.Add(Labeled("翻译模型", model));
+
+        SubtitleTranslationOptions Validate(SubtitleTranslationOptions options)
+        {
+            options.Validate();
+            if (!keyEdited && current.ApiKey.Length > 0 && !Endpoints.SameOrigin(current.ChatEndpoint(), options.ChatEndpoint()))
+                throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥。");
+            return options;
+        }
+        var selectedModel = AddModelPicker(dialog, app.SubtitleModels, endpoint, password, current.Model,
+            () => Validate(new() { Endpoint = endpoint.Text.Trim(), ApiKey = password.Password.Trim() }));
 
         int language = Array.FindIndex(Languages, item => item.Code == current.TargetLanguage);
         int other = Languages.Length + 1;
@@ -44,7 +51,10 @@ internal static class SubtitleTranslationDialog
         custom.Visibility = index == other ? Visibility.Visible : Visibility.Collapsed;
         var choices = Choices(Languages.Select(item => item.Name).Prepend($"跟随界面（{LanguageName(uiLanguage)}）")
             .Append("自定义语言…"), index, i => custom.Visibility = i == other ? Visibility.Visible : Visibility.Collapsed);
-        dialog.Body.Children.Add(Labeled("目标语言", choices));
+        var concurrency = Choices(Enumerable.Range(1, 6).Select(i => i == 1 ? "1 · 串行" : $"{i} 路"),
+            Math.Clamp(current.Concurrency, 1, 6) - 1, _ => { }, 144);
+        concurrency.ToolTip = "仅用于已有文字字幕。并发越多，请求越密集。遇到限流可调低。";
+        dialog.Body.Children.Add(Sides(Labeled("目标语言", choices.Space(right: 12)), Labeled("字幕翻译并发数", concurrency)));
         dialog.Body.Children.Add(custom.Space(top: 8));
 
         const string contextLabel = "附带 Emby 片名、季集号、简介和同剧译名";
@@ -62,18 +72,15 @@ internal static class SubtitleTranslationDialog
                 int i => Languages[i - 1].Code
             };
             if (choices.SelectedIndex == other && target.Length == 0) throw new ArgumentException("请填写目标语言。");
-            var options = new SubtitleTranslationOptions
+            return Validate(new()
             {
                 Endpoint = endpoint.Text.Trim(),
                 ApiKey = password.Password.Trim(),
-                Model = model.Text.Trim(),
+                Model = selectedModel(),
                 TargetLanguage = target,
+                Concurrency = concurrency.SelectedIndex + 1,
                 IncludeContext = context.IsChecked == true
-            };
-            options.Validate();
-            if (!keyEdited && current.ApiKey.Length > 0 && !Endpoints.SameOrigin(current.ChatEndpoint(), options.ChatEndpoint()))
-                throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥。");
-            return options;
+            });
         }
 
         var status = Txt("使用一句示例台词测试接口。", 12.5, "Muted", wrap: true);
@@ -107,5 +114,94 @@ internal static class SubtitleTranslationDialog
             return Task.CompletedTask;
         });
         return dialog;
+    }
+
+    // A provider may implement chat completions but not model discovery. Manual
+    // input remains available even when the model is absent from its catalogue.
+    private static Func<string> AddModelPicker(Sheet dialog, SubtitleModelCatalog catalog, TextBox endpoint,
+        PasswordBox password, string initial, Func<SubtitleTranslationOptions> connection)
+    {
+        var manual = Field(initial, "翻译模型");
+        manual.MaxLength = 160;
+        var list = new ComboBox { Visibility = Visibility.Collapsed };
+        AutomationProperties.SetName(list, "模型列表");
+        var load = Btn("获取列表", () => { }, "SoftAction");
+        load.MinWidth = 100;
+        load.VerticalAlignment = VerticalAlignment.Top;
+        load.ToolTip = "从填写的接口获取模型列表，不发送字幕。";
+        var note = Txt("", 12, "Muted", wrap: true);
+        note.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(note, AutomationLiveSetting.Polite);
+        var input = Column(list, manual);
+        dialog.Body.Children.Add(Labeled("翻译模型", Column(Sides(input, load.Space(left: 8)), note.Space(top: 4))));
+
+        CancellationTokenSource? pending = null;
+        string[] models = [];
+        bool FromList() => list.SelectedIndex >= 0 && list.SelectedIndex < models.Length;
+        string Selected() => FromList() ? models[list.SelectedIndex] : manual.Text.Trim();
+        list.SelectionChanged += (_, _) =>
+        {
+            manual.Visibility = FromList() ? Visibility.Collapsed : Visibility.Visible;
+            manual.Margin = new(0, list.IsVisible ? 8 : 0, 0, 0);
+            list.ToolTip = FromList() ? Selected() : null;
+        };
+
+        void Reset()
+        {
+            pending?.Cancel();
+            pending = null;
+            if (FromList()) manual.Text = Selected();
+            list.Visibility = note.Visibility = Visibility.Collapsed;
+            list.ItemsSource = null;
+            models = [];
+            manual.Visibility = Visibility.Visible;
+            manual.Margin = new(0);
+            load.Content = "获取列表";
+            AutomationProperties.SetName(load, "获取列表");
+            load.IsEnabled = true;
+        }
+        endpoint.TextChanged += (_, _) => Reset();
+        password.PasswordChanged += (_, _) => Reset();
+        load.Click += async (_, _) =>
+        {
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(dialog.Token);
+            pending = operation;
+            load.IsEnabled = false;
+            load.Content = "获取中…";
+            note.Visibility = Visibility.Collapsed;
+            try
+            {
+                var names = await catalog.GetAsync(connection(), operation.Token);
+                if (operation.IsCancellationRequested) return;
+                string selected = Selected();
+                models = names;
+                list.ItemsSource = names.Append("自定义名称…").ToArray();
+                list.Visibility = Visibility.Visible;
+                int index = Array.IndexOf(names, selected);
+                if (index < 0) manual.Text = selected;
+                list.SelectedIndex = index < 0 ? names.Length : index;
+                note.Foreground = ColorOf("Muted");
+                note.Text = $"已获取 {names.Length} 个模型，请选择支持 Chat Completions 的模型。";
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                if (operation.IsCancellationRequested) return;
+                note.Foreground = ColorOf("Danger");
+                note.Text = Failure(error);
+            }
+            finally
+            {
+                if (pending == operation && !operation.IsCancellationRequested)
+                {
+                    pending = null;
+                    string label = models.Length == 0 ? "获取列表" : "刷新列表";
+                    load.Content = label;
+                    AutomationProperties.SetName(load, label);
+                    load.IsEnabled = true;
+                    note.Visibility = Visibility.Visible;
+                }
+            }
+        };
+        return Selected;
     }
 }
