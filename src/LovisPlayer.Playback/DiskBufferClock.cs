@@ -12,8 +12,8 @@ namespace LovisPlayer.Playback;
 public sealed class DiskBufferClock(PlaybackBytes bytes)
 {
     // A request can restart inside the same contiguous byte range. Only a
-    // different representation, track or disk generation invalidates it.
-    private readonly record struct Source(long Load, long Generation, long Length, int Aid, int? Index);
+    // different representation, edition, track or disk generation invalidates it.
+    private readonly record struct Source(long Load, long Generation, long Length, int Aid, int? Index, int? Edition);
     private Source _source;
     private Task _worker = Task.CompletedTask;
     private Probe? _probe;
@@ -45,14 +45,14 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
         // track still gives us the container clock without changing playback.
         var track = native.Tracks.FirstOrDefault(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 }) ??
             native.Tracks.FirstOrDefault(t => t is { Type: "audio", External: false, Id: > 0 });
-        if (!bytes.DiskActive || !native.Started || !native.Seekable || native.Editions.Count > 1 ||
+        if (!bytes.DiskActive || !native.Started || !native.Seekable || !native.CanReadTimeline ||
             track == null || bytes.Length <= 0 || !double.IsFinite(native.Duration) || native.Duration <= 0)
         {
             Reset();
             return;
         }
         var source = new Source(native.LoadId, bytes.Disk?.Generation ?? -1,
-            bytes.Length, track.Id, track.FfmpegIndex);
+            bytes.Length, track.Id, track.FfmpegIndex, native.TimelineEdition);
         double main = native.Cache.BufferedUntil(native.Position, native.Duration) ?? native.Position;
         if (source != _source || (_seeking || _restart != native.RestartCount) &&
             (main < _from || native.Position > Math.Max(_through, _probe?.Through ?? 0)))
@@ -176,6 +176,7 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
                 options["ao-null-untimed"] = options["untimed"] = options["hr-seek"] = options["pause"] = "yes";
                 options["keep-open"] = "always";
                 options["aid"] = source.Aid.ToString(CultureInfo.InvariantCulture);
+                if (source.Edition is int edition) options["edition"] = edition.ToString(CultureInfo.InvariantCulture);
                 options["start"] = start.ToString("F6", CultureInfo.InvariantCulture);
                 handle = Native.Create();
                 if (handle == 0) return;
@@ -190,6 +191,7 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
                     if (evt.Id is Native.EventId.EndFile or Native.EventId.Shutdown or Native.EventId.Overflow) break;
                     if (!started && evt.Id == Native.EventId.PlaybackRestart)
                     {
+                        if (!Native.MatchesTimeline(handle, source.Edition, duration)) break;
                         if (!Native.Read(handle, "current-tracks/audio", t => t["id"].Int64 == source.Aid &&
                             (source.Index == null || t["ff-index"].Kind == Native.Format.Int64 &&
                                 t["ff-index"].Int64 == source.Index))) break;

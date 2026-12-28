@@ -24,8 +24,8 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
 
     private static long Sample(double time) => (long)Math.Round(time * Rate);
 
-    internal bool Covers(PlaybackTrack audio, double start, double duration) =>
-        duration > 0 && start >= 0 && bytes.Length > 0 && _track is { } track && track.Matches(audio) &&
+    internal bool Covers(PlaybackTrack audio, double start, double duration, int? edition = null) =>
+        duration > 0 && start >= 0 && bytes.Length > 0 && _track is { } track && track.Matches(audio, edition) &&
         track.Pcm.Through(Sample(start)) >= Sample(start + duration);
 
     // Called on the dispatcher. No decoder, disk or synchronization waits here.
@@ -45,9 +45,11 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
             track?.Pause();
             return;
         }
-        var audio = state.Seekable && state.Editions.Count <= 1
+        var audio = state.Seekable && state.CanReadTimeline
             ? state.Tracks.FirstOrDefault(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 }) : null;
-        if (track != null && (audio == null || !track.Matches(audio) || state.LoadId != track.LoadId))
+        int? edition = state.TimelineEdition;
+        // Edition changes can preserve both the load ID and the stream index.
+        if (track != null && (audio == null || !track.Matches(audio, edition) || state.LoadId != track.LoadId))
         {
             track.Cancel();
             _track = track = null;
@@ -56,7 +58,7 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
             end <= state.Position) return;
         if (track == null)
         {
-            var current = _track = track = new Track(bytes, audio, state.LoadId, log);
+            var current = _track = track = new Track(bytes, audio, state.LoadId, edition, log);
             var prior = _worker;
             _worker = Task.Run(async () =>
             {
@@ -76,10 +78,10 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
     }
 
     internal async Task<float[]> ReadAsync(PlaybackTrack audio, double start, double duration,
-        CancellationToken ct, double mediaDuration = 0)
+        CancellationToken ct, double mediaDuration = 0, int? edition = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (duration is >= (1d / Rate) and <= 120 && start >= 0 && _track is { } track && track.Matches(audio))
+        if (duration is >= (1d / Rate) and <= 120 && start >= 0 && _track is { } track && track.Matches(audio, edition))
         {
             // Let a pending extraction of the same interval finish. Never queue
             // recognition behind a long scan or block the player dispatcher.
@@ -96,7 +98,7 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
             }
         }
         // A miss (or unavailable temp storage) still has no URL to reopen.
-        return await CaptionAudio.ReadAsync("", audio.Id, audio.FfmpegIndex, start, duration, ct, mediaDuration, bytes)
+        return await CaptionAudio.ReadAsync("", audio.Id, audio.FfmpegIndex, start, duration, ct, mediaDuration, bytes, edition)
             .ConfigureAwait(false);
     }
 
@@ -106,7 +108,7 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
         internal TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class Track(PlaybackBytes source, PlaybackTrack audio, long loadId, DiagnosticLog? log)
+    private sealed class Track(PlaybackBytes source, PlaybackTrack audio, long loadId, int? edition, DiagnosticLog? log)
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly SemaphoreSlim _wake = new(0, 1);
@@ -125,7 +127,7 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
             }
         }
 
-        internal bool Matches(PlaybackTrack other) => !other.External && other.Id == audio.Id &&
+        internal bool Matches(PlaybackTrack other, int? otherEdition) => otherEdition == edition && !other.External && other.Id == audio.Id &&
             other.FfmpegIndex == audio.FfmpegIndex && other.Codec == audio.Codec;
 
         internal void Cancel() => _stop.Cancel();
@@ -226,7 +228,7 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
                     {
                         deadline.CancelAfter(TimeSpan.FromSeconds(8));
                         var data = await CaptionAudio.ReadAsync("", audio.Id, audio.FfmpegIndex, cursor / (double)Rate,
-                            length / (double)Rate, deadline.Token, goal.Duration, source);
+                            length / (double)Rate, deadline.Token, goal.Duration, source, edition);
                         ct.ThrowIfCancellationRequested();
                         if (source.Length == 0) break;
                         if (data.Length == 0) throw new InvalidDataException("Empty audio window.");

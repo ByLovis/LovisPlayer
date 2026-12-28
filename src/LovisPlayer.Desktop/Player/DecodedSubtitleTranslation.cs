@@ -51,9 +51,13 @@ internal sealed partial class PlayerWindow
         TranslationSession translation, bool refresh, Action<string> status, CancellationToken ct, SubtitleCue[]? external = null)
     {
         const int span = SubtitleSectionSeconds * 1000;
-        double duration = State.Duration;
+        var initial = State;
+        double duration = initial.Duration;
+        // Bind to the edition used for the persistent key. The engine can
+        // reload a different chapter edition without changing the load ID.
+        int? edition = _editionId;
         var buffer = media.HasPlaybackBuffer && duration > 0 && double.IsFinite(duration) ? media.Buffer : null;
-        var separated = buffer != null && external == null && _editionId == null ? media.BufferedSubtitles : null;
+        var separated = buffer != null && external == null && initial.CanReadTimeline ? media.BufferedSubtitles : null;
         bool legacySections = external == null && media is { IsRemote: true, Ticket: null } && duration > 0 && double.IsFinite(duration);
         var cache = _app.SubtitleCache;
         var label = SubtitleTranslationDialog.LanguageName(translation.Target);
@@ -101,7 +105,8 @@ internal sealed partial class PlayerWindow
         {
             ct.ThrowIfCancellationRequested();
             var state = State;
-            if (state.LoadId != loadId || TranslationSource(state)?.Id != source.Id) throw new OperationCanceledException();
+            if (state.LoadId != loadId || state.TimelineEdition != edition || TranslationSource(state)?.Id != source.Id)
+                throw new OperationCanceledException();
             int now = SubtitleClock();
             if (state.Seeking || _pendingSeek != null || _dragging)
             {
@@ -111,7 +116,7 @@ internal sealed partial class PlayerWindow
             }
             if (restart != state.RestartCount || previous >= 0 && now < previous - 1000) ResetWindow();
             restart = state.RestartCount;
-            bool Relevant() => State.LoadId == loadId && State.RestartCount == restart &&
+            bool Relevant() => State.LoadId == loadId && State.TimelineEdition == edition && State.RestartCount == restart &&
                 TranslationSource(State)?.Id == source.Id && !State.Seeking && !_dragging &&
                 _pendingSeek == null && SubtitleClock() >= now - 1000;
             int boundary = Boundary(state);
@@ -181,7 +186,7 @@ internal sealed partial class PlayerWindow
                 // gaps without waiting for another change to the video queue.
                 if (separated != null)
                 {
-                    buffered = separated.Read(loadId, source, now, limit);
+                    buffered = separated.Read(loadId, source, now, limit, edition);
                     revision = separated.Revision;
                 }
                 scanned = limit;

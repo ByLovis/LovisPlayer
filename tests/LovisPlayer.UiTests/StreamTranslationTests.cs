@@ -67,7 +67,9 @@ internal static partial class Program
             app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false, DiskCache = false };
             if (mode == "--cache-limit") app.Settings.Player.BufferMb = at;
             else if (separation) app.Settings.Player.BufferMb = 8192;
-            else if (mode != "--wide-buffer") app.Settings.Player.BufferMb = mode == "--speech-ahead" ? 64 : 32;
+            // Keep the wide-buffer comparison within its fixed live request budget.
+            else if (mode == "--wide-buffer") app.Settings.Player.BufferMb = 256;
+            else app.Settings.Player.BufferMb = mode == "--speech-ahead" ? 64 : 32;
             app.Settings.KeepHistory = app.Settings.ReportProgress = app.Settings.Danmaku.Enabled = false;
             app.Settings.SubtitleTranslation = new()
             {

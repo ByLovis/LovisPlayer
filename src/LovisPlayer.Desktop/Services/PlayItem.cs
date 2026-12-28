@@ -152,7 +152,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         if (!state.Started || state.Seeking) return;
         bool hasAudio = state.Tracks.Any(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 });
         bool hasText = subtitle is { External: false, Translated: false } && SubtitleCue.IsText(subtitle.Codec);
-        if (!state.Seekable || state.Editions.Count > 1 || !hasAudio && !hasText)
+        if (!state.Seekable || !state.CanReadTimeline || !hasAudio && !hasText)
         {
             bytes.SuspendExtraction();
             return;
@@ -307,16 +307,16 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     }
 
     public Task<float[]> ReadAudioWindowAsync(PlaybackTrack audio, double start, double duration,
-        CancellationToken ct, double mediaDuration = 0)
+        CancellationToken ct, double mediaDuration = 0, int? edition = null)
     {
         ct.ThrowIfCancellationRequested();
         // The auxiliary decoder never gets an HTTP URL. In particular a cache miss
         // is not permission to open a second stream against the media server.
         if (_playbackBytes == null && FileLibrary.IsStream(Address))
             throw new InvalidDataException("此网络流无法共享音频缓存，请改用直接识别播放声音。");
-        if (AudioBuffer is { } prepared) return prepared.ReadAsync(audio, start, duration, ct, mediaDuration);
+        if (AudioBuffer is { } prepared) return prepared.ReadAsync(audio, start, duration, ct, mediaDuration, edition);
         return CaptionAudio.ReadAsync(_playbackBytes == null ? Address : "", audio.Id, audio.FfmpegIndex,
-            start, duration, ct, mediaDuration, _playbackBytes);
+            start, duration, ct, mediaDuration, _playbackBytes, edition);
     }
 
     public string? SubtitleContext()

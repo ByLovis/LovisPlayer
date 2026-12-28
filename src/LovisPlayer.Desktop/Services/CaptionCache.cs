@@ -21,7 +21,7 @@ internal sealed class CaptionCache
     }
 
     public static Task<CaptionCache?> CreateAsync(string root, MediaSession session, PlaybackTrack audio,
-        CaptionModel model, string language, CancellationToken ct) => Task.Run<CaptionCache?>(() =>
+        CaptionModel model, string language, CancellationToken ct, int? edition = null) => Task.Run<CaptionCache?>(() =>
     {
         if (audio.External || audio.Type != "audio") return null;
         try
@@ -55,6 +55,9 @@ internal sealed class CaptionCache
             }
             else return null;
 
+            // Preserve existing single-timeline keys. Distinguish explicit
+            // edition zero from an unqualified track, including translations.
+            if (edition is int selected) media = new { Source = media, Edition = selected };
             return new CaptionCache(root, SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 Schema = 1,

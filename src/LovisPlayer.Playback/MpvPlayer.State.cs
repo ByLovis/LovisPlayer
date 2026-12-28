@@ -74,6 +74,7 @@ public sealed partial class MpvPlayer
     private void InitializeFileState()
     {
         _decoderDrops = _voDrops = 0;
+        var editions = ReadEditions();
         _state = BlankState(_state.LoadId) with
         {
             Loaded = true,
@@ -89,7 +90,8 @@ public sealed partial class MpvPlayer
             Cache = Native.Read(_handle, "demuxer-cache-state", PlaybackCache.Read),
             CachePercent = Native.Read<int?>(_handle, "cache-buffering-state", static node =>
                 node.Kind == Kind.Int64 ? (int)Math.Clamp(node.Int64, 0, 100) : null),
-            Editions = ReadEditions()
+            Editions = editions,
+            LinearMatroska = editions.Length > 1 && _current?.Input is { IsDisc: false } && Native.LinearMatroska(_handle)
         };
         _tracksDirty = _chaptersDirty = _diagnosticsDirty = _notifyImmediately = true;
         FlushState();
@@ -97,7 +99,7 @@ public sealed partial class MpvPlayer
 
     private PlaybackEdition[] ReadEditions()
     {
-        int current = (int)Native.Number(_handle, "current-edition");
+        int? current = Native.CurrentEdition(_handle);
         return Native.Read(_handle, "edition-list", node => node.ConvertArray((item, index) =>
         {
             int id = item["id"].Kind == Kind.Int64 ? (int)item["id"].Int64 : index;

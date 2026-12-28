@@ -18,11 +18,11 @@ internal static partial class Program
         try
         {
             var fresh = new SettingsStore(root.FullName);
-            if (fresh.LoadWarning != null || fresh.Value.Player is not { BufferMb: 256, DiskCache: true, PreloadNextEpisode: false })
+            if (fresh.LoadWarning != null || fresh.Value.Player is not { BufferMb: 1024, DiskCache: true, PreloadNextEpisode: false })
                 throw new TestFailure("Unexpected cache or preloading defaults.");
 
             // Old profiles have a numeric limit and no disk preference.
-            foreach (var (oldSize, expected) in new[] { (192, 256), (1024, 1024) })
+            foreach (var (oldSize, expected) in new[] { (192, 256), (256, 256), (1024, 1024) })
             {
                 var data = JsonSerializer.SerializeToUtf8Bytes(new { Player = new { BufferMb = oldSize } });
                 File.WriteAllBytes(Path.Combine(root.FullName, "profile.bin"),

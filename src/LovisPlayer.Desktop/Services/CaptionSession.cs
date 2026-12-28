@@ -26,7 +26,7 @@ internal static class CaptionPrefetch
 // All clock and caption state stays on the player dispatcher. Native decoding,
 // cache I/O and recognition run independently of the video event thread.
 internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<string> status,
-    DiagnosticLog? log = null, long? loadId = null)
+    DiagnosticLog? log = null, long? loadId = null, int? edition = null)
 {
     private const int Window = CaptionCache.WindowSeconds;
     private const int MaxReadAttempts = 3;
@@ -143,7 +143,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             bool growing = end < Math.Min(start + Window, _duration) && end - from < 4 &&
                 Environment.TickCount64 - _lastGrowth < 850;
             double required = Math.Max(from, _position);
-            bool prepared = end > required && media?.AudioBuffer?.Covers(audio, required, end - required) == true;
+            bool prepared = end > required && media?.AudioBuffer?.Covers(audio, required, end - required, edition) == true;
             bool hole = !prepared && next == _deferredWindow && next > current && (_missingOffset < 0 ||
                 horizon <= _failedThrough + .5 && media?.Buffer?.Contains(_missingOffset) != true);
             if (_waiting || next > current + _ahead || end <= Math.Max(from, _position) + .001 || growing ||
@@ -174,8 +174,8 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
                         // overlap to a second decode of already-evicted packets.
                         if (prepared && media?.AudioBuffer is { } pcm)
                         {
-                            if (!pcm.Covers(audio, offset, end - offset)) offset = required;
-                            if (!pcm.Covers(audio, offset, stop - offset)) stop = end;
+                            if (!pcm.Covers(audio, offset, end - offset, edition)) offset = required;
+                            if (!pcm.Covers(audio, offset, stop - offset, edition)) stop = end;
                         }
                         else if (next == Current && _bufferMisses > 0) offset = Math.Max(from, _position);
                         if (end > _bufferedUntil + .001 || end <= offset + .001) continue;
@@ -262,8 +262,8 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
         try
         {
             var samples = media != null
-                ? await media.ReadAudioWindowAsync(audio, offset, length, deadline.Token, _duration)
-                : await CaptionAudio.ReadAsync(address, audio.Id, audio.FfmpegIndex, offset, length, deadline.Token, _duration);
+                ? await media.ReadAudioWindowAsync(audio, offset, length, deadline.Token, _duration, edition)
+                : await CaptionAudio.ReadAsync(address, audio.Id, audio.FfmpegIndex, offset, length, deadline.Token, _duration, edition: edition);
             token.ThrowIfCancellationRequested();
             if (media?.HasPlaybackStore == true)
                 log?.Write(DiagnosticEvent.SpeechBufferRead, loadId, audio.Id, audio.FfmpegIndex, offset, length,

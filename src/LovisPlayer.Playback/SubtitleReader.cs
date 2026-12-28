@@ -25,13 +25,14 @@ public static class SubtitleReader
 
     /// <summary>Decode only bytes already held by the playing resource. A returned window can be partial.</summary>
     public static async Task<SubtitleCue[]> ReadBufferedAsync(PlaybackBytes buffered, int sid, double start, double seconds,
-        CancellationToken ct, int? ffmpegIndex = null) =>
-        (await ReadBufferedWindowAsync(buffered, sid, start, seconds, ct, ffmpegIndex).ConfigureAwait(false)).Cues;
+        CancellationToken ct, int? ffmpegIndex = null, int? edition = null, double mediaDuration = 0) =>
+        (await ReadBufferedWindowAsync(buffered, sid, start, seconds, ct, ffmpegIndex, edition, mediaDuration)
+            .ConfigureAwait(false)).Cues;
 
     // A sparse subtitle can have minutes of silence. Track the unpaced decoder's actual
     // progress separately from the last line and from harmless missing index probes.
     public static Task<BufferedSubtitleWindow> ReadBufferedWindowAsync(PlaybackBytes buffered, int sid, double start, double seconds,
-        CancellationToken ct, int? ffmpegIndex = null)
+        CancellationToken ct, int? ffmpegIndex = null, int? edition = null, double mediaDuration = 0)
     {
         ArgumentNullException.ThrowIfNull(buffered);
         var window = CheckedWindow(start, seconds, ffmpegIndex);
@@ -44,7 +45,7 @@ public static class SubtitleReader
             try
             {
                 double through = start;
-                var cues = ReadFile(null, sid, ct, null, window, stream, position => through = position);
+                var cues = ReadFile(null, sid, ct, edition, window, stream, position => through = position, mediaDuration);
                 ct.ThrowIfCancellationRequested();
                 if (buffered.Length != length) throw new PlaybackBufferMissException(0);
                 return new BufferedSubtitleWindow(cues, Math.Clamp(through, start, window.End), stream.MissingOffset);
@@ -73,7 +74,7 @@ public static class SubtitleReader
     }
 
     private static SubtitleCue[] ReadFile(string? path, int subtitleId, CancellationToken ct, int? edition, Window? window,
-        Native.ReadOnlyStream? stream = null, Action<double>? report = null)
+        Native.ReadOnlyStream? stream = null, Action<double>? report = null, double mediaDuration = 0)
     {
         ct.ThrowIfCancellationRequested();
         var file = stream == null ? PlaybackInput.Resolve(path!) : null;
@@ -168,6 +169,8 @@ public static class SubtitleReader
                 {
                     if (!Native.Flag(handle, "seekable"))
                         throw new InvalidDataException("此媒体不支持定位，请改用外挂文字字幕。");
+                    if (stream != null && !Native.MatchesTimeline(handle, edition, mediaDuration))
+                        throw new InvalidDataException("字幕时间轴与当前播放版本不一致。");
                     // A second demuxer can assign the same player ID to a different stream.
                     if (!Native.Read(handle, "current-tracks/sub", track =>
                         track["id"].Int64 == subtitleId && SubtitleCue.IsText(track["codec"].Text) &&

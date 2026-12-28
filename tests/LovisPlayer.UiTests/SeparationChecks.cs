@@ -112,7 +112,7 @@ internal static partial class Program
             long bytes = Network();
             double boundary = End();
             var track = player.State.Tracks.Single(t => t.Type == "sub" && t.Id == sid);
-            var cues = full ? media.BufferedSubtitles.Read(player.State.LoadId, track, start * 1000, (int)(boundary * 1000)) : [];
+            var cues = full ? media.BufferedSubtitles.Read(player.State.LoadId, track, start * 1000, (int)(boundary * 1000), player.State.TimelineEdition) : [];
             long hits = media.BufferedSubtitles.Hits;
             int sent = calls.Sent;
             var clock = Stopwatch.StartNew();

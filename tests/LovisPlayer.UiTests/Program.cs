@@ -26,11 +26,12 @@ internal static partial class Program
         // This opt-in check uses the desktop account. Keep failures out of the WPF
         // harness's exception/stack reporter, and never fall through to fixture tests.
         if (args is ["--live-pikpak", ..]) return LivePikPakTests.RunAsync(args).GetAwaiter().GetResult();
-        if (args is ["--track-backlog"])
+        if (args is ["--track-backlog"] or ["--audio-preread", ..])
         {
             try
             {
-                CheckBacklogAsync(Console.ReadLine()).GetAwaiter().GetResult();
+                if (args[0] == "--audio-preread") AudioPrereadAsync(args.ElementAtOrDefault(1)).GetAwaiter().GetResult();
+                else CheckBacklogAsync(Console.ReadLine()).GetAwaiter().GetResult();
                 return 0;
             }
             catch (Exception ex)

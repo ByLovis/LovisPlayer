@@ -28,7 +28,7 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
     // interval. A hole must neither count as coverage nor stall later extraction.
     private readonly List<Section> _sections = [];
     private readonly Dictionary<(int, string), SubtitleCue> _lines = [];
-    private (PlaybackBytes? Bytes, long Load, int Sid, int? Index) _source;
+    private (PlaybackBytes? Bytes, long Load, int Sid, int? Index, int? Edition) _source;
     private CancellationTokenSource? _job;
     private long _lastGrowth, _restart;
     private int _position, _boundary, _characters;
@@ -52,10 +52,10 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
         }
     }
 
-    internal SubtitleCue[] Read(long loadId, PlaybackTrack track, int from, int to)
+    internal SubtitleCue[] Read(long loadId, PlaybackTrack track, int from, int to, int? edition = null)
     {
         if (_source.Bytes is not { Length: > 0 } || _source.Load != loadId || _source.Sid != track.Id ||
-            _source.Index != track.FfmpegIndex) return [];
+            _source.Index != track.FfmpegIndex || _source.Edition != edition) return [];
         var result = _lines.Values.Where(c => c.EndMs > from && c.StartMs < to).ToArray();
         if (result.Length != 0) Hits++;
         return result;
@@ -65,16 +65,17 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
     {
         if (_disposed) return;
         if (bytes is not { Length: > 0 } || track is not { External: false, Translated: false, Id: > 0 } ||
-            !SubtitleCue.IsText(track.Codec) || !state.Seekable || !state.Started)
+            !SubtitleCue.IsText(track.Codec) || !state.Seekable || !state.Started || !state.CanReadTimeline)
         {
             if (_source.Bytes != null) Clear();
             return;
         }
 
-        if (_source != (bytes, state.LoadId, track.Id, track.FfmpegIndex))
+        var source = (bytes, state.LoadId, track.Id, track.FfmpegIndex, state.TimelineEdition);
+        if (_source != source)
         {
             Clear();
-            _source = (bytes, state.LoadId, track.Id, track.FfmpegIndex);
+            _source = source;
         }
         if (state.Seeking || state.RestartCount != _restart)
         {
@@ -117,13 +118,14 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
                 now - _lastGrowth < 700) return;
             end = (int)Math.Min(end, (long)start + WindowMs);
             _job = new();
-            _ = ScanAsync(_job, bytes, state.LoadId, track, index, start, end, attempts);
+            _ = ScanAsync(_job, bytes, state, track, index, start, end, attempts);
         }
     }
 
-    private async Task ScanAsync(CancellationTokenSource job, PlaybackBytes bytes, long load, PlaybackTrack track,
+    private async Task ScanAsync(CancellationTokenSource job, PlaybackBytes bytes, PlaybackSnapshot state, PlaybackTrack track,
         int index, int start, int end, int attempts)
     {
+        long load = state.LoadId;
         // The preceding packet can have an inferred end. Revisit only that small
         // overlap, and keep the original timestamp for cues crossing the edge.
         int from = attempts > 0 ? start : Math.Max(_position, start - 2_000);
@@ -138,7 +140,8 @@ internal sealed class BufferedSubtitles(DiagnosticLog log) : IDisposable
         Exception? failure = null;
         try
         {
-            result = await SubtitleReader.ReadBufferedWindowAsync(bytes, track.Id, offset, seconds, token, track.FfmpegIndex);
+            result = await SubtitleReader.ReadBufferedWindowAsync(bytes, track.Id, offset, seconds, token,
+                track.FfmpegIndex, state.TimelineEdition, state.Duration);
         }
         catch (Exception error) { failure = error; }
         finally

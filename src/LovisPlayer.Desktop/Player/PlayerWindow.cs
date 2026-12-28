@@ -819,7 +819,7 @@ internal sealed partial class PlayerWindow : Window
         _lastChapters = state.Chapters;
         // Selecting an edition reloads the title within the same mpv load. A rejected
         // selection or clicking the current title must leave viewing decisions intact.
-        int? edition = state.Editions.Count > 1 ? state.Editions.FirstOrDefault(e => e.Selected)?.Id : null;
+        int? edition = state.TimelineEdition;
         if (_editionId != edition)
         {
             CancelTranslation();
@@ -828,9 +828,10 @@ internal sealed partial class PlayerWindow : Window
             _cue = null;
             _pendingSeek = null;
         }
+        RefreshSpeechAvailability(state);
         UpdateSubtitleTracks(state);
         if (_pendingSeek == null && !_dragging)
-            _session.PrepareTracks(state, _editionId == null ? TranslationSource(state) : null);
+            _session.PrepareTracks(state, state.CanReadTimeline ? TranslationSource(state) : null);
         _updating = true;
         if (Math.Abs(_duration - state.Duration) > .25 || _skips == null || chaptersChanged)
         {

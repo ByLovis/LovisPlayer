@@ -143,6 +143,18 @@ internal static partial class MpvNative
     public static double Number(nint handle, string property) =>
         GetNumber(handle, property, Format.Double, out double value) >= 0 ? Finite(value) : 0;
 
+    internal static int? CurrentEdition(nint handle) => Read<int?>(handle, "current-edition", n =>
+        n.Kind == Format.Int64 && n.Int64 is >= 0 and <= int.MaxValue ? (int)n.Int64 : null);
+
+    internal static bool LinearMatroska(nint handle) =>
+        Get(handle, "file-format") == "mkv" && Get(handle, "current-demuxer") == "mkv";
+
+    // Every auxiliary reader opens the same selected chapter edition. Fail
+    // closed if a demuxer ignored it or constructed a different timeline.
+    internal static bool MatchesTimeline(nint handle, int? edition, double duration) =>
+        edition == null || duration > 0 && CurrentEdition(handle) == edition && LinearMatroska(handle) &&
+        Math.Abs(Number(handle, "duration") - duration) <= .1;
+
     public static bool Flag(nint handle, string property) =>
         GetFlag(handle, property, Format.Flag, out int value) >= 0 && value != 0;
 

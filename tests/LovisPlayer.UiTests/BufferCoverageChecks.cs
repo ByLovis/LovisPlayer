@@ -95,8 +95,8 @@ internal static partial class Program
         if (!player.State.Paused || end <= start || !log.Enabled || calls.Sent != 0)
             throw new TestFailure("Expected isolated paused playback without any prior translation requests.");
         string target = app.Settings.SubtitleTranslation.Target(SubtitleTranslationDialog.UiLanguage(player));
-        var key = await SubtitleCache.KeyAsync(media, track, null, target, null, CancellationToken.None);
-        SubtitleCue[] ReadCues() => subs.Read(load, track, (int)(start * 1000), (int)(end * 1000));
+        var key = await SubtitleCache.KeyAsync(media, track, player.State.TimelineEdition, target, null, CancellationToken.None);
+        SubtitleCue[] ReadCues() => subs.Read(load, track, (int)(start * 1000), (int)(end * 1000), player.State.TimelineEdition);
         var cues = ReadCues();
         int revision = subs.Revision;
         Console.WriteLine($"  AI start {start:F3}–{end:F3}s. Audio through {pcm.ThroughSeconds:F3}s, " +

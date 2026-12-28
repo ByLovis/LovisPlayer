@@ -6,7 +6,7 @@ namespace LovisPlayer.Core;
 public static class VideoCachePolicy
 {
     public const int MinMiB = 256;
-    public const int DefaultMiB = MinMiB;
+    public const int DefaultMiB = 1024;
     public const int MaxMiB = 8192;
     public const int DecoderQueueMiB = 16;
     public const long MaxBytes = MaxMiB * 1024L * 1024;

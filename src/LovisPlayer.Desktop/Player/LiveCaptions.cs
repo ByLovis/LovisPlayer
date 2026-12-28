@@ -19,11 +19,30 @@ internal sealed partial class PlayerWindow
     private static PlaybackTrack? CurrentAudio(PlaybackSnapshot state) =>
         state.Tracks.FirstOrDefault(t => t.Type == "audio" && t.Selected);
 
-    private bool NeedsLoopback(PlaybackSnapshot state) =>
-        !state.Seekable || state.Duration <= 0 || state.Editions.Count > 1 ||
-        _session is { HasPlaybackBuffer: false } media && FileLibrary.IsStream(media.Address) ||
-        CurrentAudio(state)?.External == true || _session?.Ticket?.Transcoding == true ||
-        Path.GetExtension(_session?.Address)?.Equals(".iso", StringComparison.OrdinalIgnoreCase) == true;
+    private string? _speechRestriction;
+    private bool _speechAvailable;
+
+    internal static string? AudioReadRestriction(PlaybackSnapshot state, MediaSession? media)
+    {
+        if (media?.Ticket?.Transcoding == true) return "当前使用服务器转码，无法预读原始音轨。";
+        if (Path.GetExtension(media?.Address)?.Equals(".iso", StringComparison.OrdinalIgnoreCase) == true)
+            return "光盘镜像无法预读音轨。";
+        if (CurrentAudio(state)?.External == true) return "当前选择的是外置音轨，无法从视频缓存预读。";
+        if (!state.CanReadTimeline) return "当前标题的时间轴无法与原始音轨对齐。";
+        if (!state.Seekable || state.Duration <= 0) return "当前视频尚无可定位的时间轴。";
+        if (media is { HasPlaybackBuffer: false } && FileLibrary.IsStream(media.Address))
+            return "当前网络流尚无可共享的音频缓存。";
+        return null;
+    }
+
+    private bool NeedsLoopback(PlaybackSnapshot state) => AudioReadRestriction(state, _session) != null;
+
+    private void RefreshSpeechAvailability(PlaybackSnapshot state)
+    {
+        if (_panel != "speech" || _speechOperation != null || !state.Started || state.Seeking) return;
+        if (_speechAvailable != (CurrentAudio(state) != null) ||
+            _speechRestriction != AudioReadRestriction(state, _session)) RefreshSpeechOptions();
+    }
 
     private void SpeechOptions()
     {
@@ -31,9 +50,11 @@ internal sealed partial class PlayerWindow
         var model = controls.Model;
         bool installed = controls.Installed(model);
         bool running = _speechOperation != null;
-        bool required = NeedsLoopback(State);
+        var state = State;
+        _speechRestriction = AudioReadRestriction(state, _session);
+        bool required = _speechRestriction != null;
         bool listen = _speechSession?.Listen ?? (required || controls.Preferences.PreferPlaybackAudio);
-        bool available = !_loading && !_error && CurrentAudio(State) != null;
+        bool available = _speechAvailable = !_loading && !_error && CurrentAudio(state) != null;
         _speechStatus = Txt(_speechNote.Length != 0 ? _speechNote : available ?
             "本机识别原声，仅在本片开启。" : "等待可用音轨。", 13, "Body", wrap: true);
         AutomationProperties.SetName(_speechStatus, "实时字幕状态");
@@ -51,7 +72,17 @@ internal sealed partial class PlayerWindow
             string start = !installed ? "下载模型并开启" : _repairModel ? "重新下载并开启" : "开启实时字幕";
             if (listen)
                 Hint("本次开启将读取本播放器及其子进程的输出声音。请保持有声播放并关闭音频直通。");
-            var button = Btn(start, () => BeginSpeech(listen, !installed || _repairModel), "Primary");
+            var button = Btn(start, () =>
+            {
+                // A late buffer or track change must never silently opt the
+                // user into loopback, or retain a stale forced selection.
+                if (AudioReadRestriction(State, _session) != _speechRestriction)
+                {
+                    RefreshSpeechOptions();
+                    return;
+                }
+                BeginSpeech(listen, !installed || _repairModel);
+            }, "Primary");
             button.IsEnabled = available;
             Add(button);
             if (_offerLoopback && installed && !listen && available)
@@ -93,7 +124,7 @@ internal sealed partial class PlayerWindow
         Preference(controls.PlaybackAudio(RefreshSpeechOptions, required || running ? listen : null), !required);
         if (listen)
         {
-            Hint(required ? "当前音轨无法预读，需使用 Windows 11 播放声音识别，字幕会延迟几秒。"
+            Hint(required ? _speechRestriction + "可在 Windows 11 使用播放声音识别，字幕会延迟几秒。"
                 : "需要 Windows 11，字幕会延迟几秒。播放声音识别不缓存结果。");
         }
         else
@@ -183,9 +214,9 @@ internal sealed partial class PlayerWindow
     {
         if (_speechOperation != null || _itemLife == null || _session == null || _closing || _loading || _error) return;
         if (CurrentAudio(State) is not { } audio) { SpeechStatus("没有选中的音轨。"); return; }
-        if (import == null && !listen && NeedsLoopback(State))
+        if (import == null && !listen && AudioReadRestriction(State, _session) is { } restriction)
         {
-            SpeechStatus("当前音轨无法预读，请使用播放声音识别。");
+            SpeechStatus(restriction);
             RefreshSpeechOptions();
             return;
         }
@@ -224,13 +255,14 @@ internal sealed partial class PlayerWindow
                 return;
             }
             string language = SpeechControls.Language;
-            var session = _speechSession = new CaptionSession(audio, listen, Note, _app.Log, _loadId);
+            int? edition = State.TimelineEdition;
+            var session = _speechSession = new CaptionSession(audio, listen, Note, _app.Log, _loadId, edition);
             Note("正在准备识别…");
             RefreshSpeechOptions();
             SyncSpeech(State);
             ct.ThrowIfCancellationRequested();
             var cache = !listen && SpeechControls.Preferences.CacheResults ?
-                await CaptionCache.CreateAsync(_app.Store.DirectoryPath, media, audio, model, language, ct) : null;
+                await CaptionCache.CreateAsync(_app.Store.DirectoryPath, media, audio, model, language, ct, edition) : null;
             using var recognizer = new CaptionRecognizer(model, path, language, !SpeechControls.Preferences.CpuOnly);
             long load = _loadId;
             _app.Log.Write(DiagnosticEvent.SpeechStarted, load, position: State.Position);
@@ -272,7 +304,7 @@ internal sealed partial class PlayerWindow
     private void SyncSpeech(PlaybackSnapshot state)
     {
         if (_speechSession is not { } session || _speechOperation is not { IsCancellationRequested: false } operation) return;
-        int? edition = state.Editions.Count > 1 ? state.Editions.FirstOrDefault(e => e.Selected)?.Id : null;
+        int? edition = state.TimelineEdition;
         var audio = CurrentAudio(state);
         if (edition != _editionId || audio == null || !session.Matches(audio) || (!session.Listen && NeedsLoopback(state)))
         {

@@ -19,18 +19,22 @@ public static class CaptionAudio
     public const int SampleRate = 16_000;
 
     public static Task<float[]> ReadAsync(string address, int audioId, int? ffmpegIndex, double startSeconds,
-        double durationSeconds, CancellationToken ct, double mediaDuration = 0, PlaybackBytes? buffered = null)
+        double durationSeconds, CancellationToken ct, double mediaDuration = 0, PlaybackBytes? buffered = null,
+        int? edition = null)
     {
         if (audioId <= 0) throw new ArgumentOutOfRangeException(nameof(audioId));
         if (!double.IsFinite(startSeconds) || startSeconds < 0) throw new ArgumentOutOfRangeException(nameof(startSeconds));
         if (!double.IsFinite(durationSeconds) || durationSeconds is < (1.0 / SampleRate) or > 120)
             throw new ArgumentOutOfRangeException(nameof(durationSeconds));
         if (!double.IsFinite(mediaDuration) || mediaDuration < 0) throw new ArgumentOutOfRangeException(nameof(mediaDuration));
-        return Task.Run(() => ReadWindowAsync(address, audioId, ffmpegIndex, startSeconds, durationSeconds, mediaDuration, ct, buffered), ct);
+        if (edition is < 0) throw new ArgumentOutOfRangeException(nameof(edition));
+        if (edition != null && mediaDuration == 0) throw new ArgumentOutOfRangeException(nameof(mediaDuration));
+        return Task.Run(() => ReadWindowAsync(address, audioId, ffmpegIndex, startSeconds, durationSeconds,
+            mediaDuration, ct, buffered, edition), ct);
     }
 
     private static async Task<float[]> ReadWindowAsync(string address, int aid, int? index, double start, double length,
-        double duration, CancellationToken ct, PlaybackBytes? buffered)
+        double duration, CancellationToken ct, PlaybackBytes? buffered, int? edition)
     {
         ct.ThrowIfCancellationRequested();
         if (buffered is { Length: <= 0 }) throw new PlaybackBufferMissException(0);
@@ -48,7 +52,7 @@ public static class CaptionAudio
         var received = ReceiveAsync(pipe, data, stop.Token);
         try
         {
-            var (first, audioEnd) = Decode(address, name, aid, index, start, length, duration, ct, input);
+            var (first, audioEnd) = Decode(address, name, aid, index, start, length, duration, ct, input, edition);
             ct.ThrowIfCancellationRequested();
             if (input is { MissingOffset: >= 0 } && (first == null || first >= start + length))
                 throw new PlaybackBufferMissException(input.MissingOffset);
@@ -110,7 +114,7 @@ public static class CaptionAudio
     }
 
     private static (double? First, double AudioEnd) Decode(string path, string pipeName, int aid, int? index,
-        double start, double length, double duration, CancellationToken ct, Native.ReadOnlyStream? stream)
+        double start, double length, double duration, CancellationToken ct, Native.ReadOnlyStream? stream, int? edition)
     {
         var options = PlaybackProfile.Startup(0);
         options["vid"] = options["sid"] = options["sub-auto"] = options["audio-file-auto"] = "no";
@@ -126,9 +130,10 @@ public static class CaptionAudio
         options["aid"] = aid.ToString(CultureInfo.InvariantCulture);
         options["start"] = start.ToString("F6", CultureInfo.InvariantCulture);
         options["length"] = length.ToString("F6", CultureInfo.InvariantCulture);
+        if (edition is int selectedEdition) options["edition"] = selectedEdition.ToString(CultureInfo.InvariantCulture);
+        if (stream != null || edition != null) options["access-references"] = options["ordered-chapters"] = "no";
         if (stream != null)
         {
-            options["access-references"] = options["ordered-chapters"] = "no";
             options["demuxer-lavf-o"] = "protocol_whitelist=lovispreview";
             options["stream-buffer-size"] = "64KiB";
         }
@@ -177,6 +182,8 @@ public static class CaptionAudio
                      track["ff-index"].Kind == Native.Format.Int64 && track["ff-index"].Int64 == index),
                      track["demux-duration"].Number));
                 if (Native.Number(handle, "track-list/count") == 0) continue;
+                if (!Native.MatchesTimeline(handle, edition, duration))
+                    throw new InvalidDataException("音轨的时间轴与当前播放版本不一致，请改用直接识别播放声音。");
                 if (!selected) throw new InvalidDataException("当前音轨与识别所选音轨不一致，请重新选择内置音轨。");
                 if (!Native.Flag(handle, "seekable"))
                     throw new InvalidDataException("此音轨不支持定位，请改用直接识别播放声音。");
