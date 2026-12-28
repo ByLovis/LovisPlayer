@@ -9,12 +9,28 @@ namespace LovisPlayer.Playback;
 public sealed partial class MpvPlayer
 {
     private sealed record SubtitlePair(int Id, int SourceId, Dictionary<string, string> Original);
+    private bool? _hasSubtitleLines;
 
     public Task<SubtitleCue[]> ReadDecodedSubtitlesAsync(long loadId, int sourceId, CancellationToken ct) => Invoke(() =>
     {
         ct.ThrowIfCancellationRequested();
         var load = RequireSubtitle(loadId, sourceId);
-        return SubtitleReader.Lines(_handle, load.Translation != null, allowEmpty: true);
+        bool secondary = load.Translation != null;
+        var cues = SubtitleReader.Lines(_handle, secondary, allowEmpty: true);
+        if (cues.Length != 0)
+        {
+            _hasSubtitleLines = true;
+            return cues;
+        }
+
+        // An empty array is normal before the first dialogue or after a seek.
+        // Check capabilities only on an empty read, not on every snapshot.
+        _hasSubtitleLines ??= Native.Read(_handle, "property-list", node =>
+            node.ConvertArray((item, _) => item.Text).Contains("sub-lines"));
+        if (_hasSubtitleLines == false || !Native.Flag(_handle, "seeking") &&
+            !string.IsNullOrWhiteSpace(Native.Get(_handle, secondary ? "secondary-sub-text" : "sub-text")))
+            throw new NotSupportedException("播放内核无法提供当前字幕的时间轴。");
+        return cues;
     });
 
     public Task<SubtitleCue[]> ReadExternalSubtitlesAsync(long loadId, int sourceId, CancellationToken ct) => Invoke(() =>

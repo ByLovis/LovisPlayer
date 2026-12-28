@@ -10,10 +10,10 @@ public enum DiagnosticEvent
     AppStarted, AppExit, UnhandledError, SettingsError, LoggingEnabled,
     PlaybackOpening, PlaybackStarted, PlaybackError, PlaybackStopped, PlaybackSeek,
     SubtitleSelected, TranslationStarted, SubtitleExtractEmby, SubtitleExtractExternal,
-    SubtitleExtractFile, SubtitleExtractWindow, SubtitleExtractDecoded, SubtitleExtractError, SubtitleFallback, SubtitleExtracted,
+    SubtitleExtractFile, SubtitleExtractWindow, SubtitleExtractDecoded, SubtitleBufferRead, SubtitleBufferWait, SubtitleExtractError, SubtitleFallback, SubtitleExtracted,
     TranslationCacheHit, TranslationRequest, TranslationProgress, TranslationApplied, TranslationError,
     TranslationCanceled, ModelListRequested, ModelListLoaded, ModelListError,
-    SpeechStarted, SpeechReadFailed, SpeechReadCanceled, SpeechRecognized, SpeechTranslated,
+    SpeechStarted, SpeechReadFailed, SpeechReadCanceled, SpeechBufferWait, SpeechBufferRead, SpeechRecognized, SpeechTranslated,
     SpeechError, SpeechStopped, SpeechTranslationError
 }
 

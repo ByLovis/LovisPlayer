@@ -5,9 +5,9 @@ namespace LovisPlayer.Playback;
 
 internal static partial class MpvNative
 {
-    // libmpv stream_cb.h. A preview core has exactly one read-only source. The decoder never
-    // receives a URL that lets it bypass the caller's byte budget or open local sidecars.
-    internal sealed class PreviewStream
+    // libmpv stream_cb.h. Each auxiliary core has exactly one read-only source. The decoder
+    // never receives a URL that lets it bypass the caller's budget or open local sidecars.
+    internal sealed class ReadOnlyStream
     {
         [StructLayout(LayoutKind.Sequential)]
         private struct Info
@@ -32,22 +32,49 @@ internal static partial class MpvNative
         private long _position;
         private int _opened;
 
-        public PreviewStream(PreviewInput input, CancellationToken ct)
+        private long _missingOffset = -1;
+        public long MissingOffset => Interlocked.Read(ref _missingOffset);
+
+        public ReadOnlyStream(PreviewInput input, CancellationToken ct)
+            : this(input.Length, (offset, _) => input.ReadAsync(offset, ct).AsTask().GetAwaiter().GetResult(), ct) { }
+
+        public ReadOnlyStream(PlaybackBytes bytes, CancellationToken ct)
+            : this(bytes.Length, FromPlayback(bytes), ct) { }
+
+        private static Func<long, int, ArraySegment<byte>> FromPlayback(PlaybackBytes bytes)
+        {
+            var scratch = new byte[64 * 1024];
+            return (offset, size) =>
+            {
+                int count = bytes.Copy(offset, scratch.AsSpan(0, Math.Min(size, scratch.Length)));
+                return new ArraySegment<byte>(scratch, 0, count);
+            };
+        }
+
+        private ReadOnlyStream(long length, Func<long, int, ArraySegment<byte>> read, CancellationToken ct)
         {
             _read = (_, buffer, size) =>
             {
                 try
                 {
-                    var data = input.ReadAsync(_position, ct).AsTask().GetAwaiter().GetResult();
+                    if (ct.IsCancellationRequested) return -1;
+                    if (_position >= length || size == 0) return 0;
+                    var data = read(_position, (int)Math.Min(size, int.MaxValue));
                     int count = (int)Math.Min(size, (ulong)data.Count);
-                    if (count > 0) Marshal.Copy(data.Array!, data.Offset, buffer, count);
+                    if (count == 0)
+                    {
+                        // A hole in a sparse window isn't EOF. Never ask the upstream server to fill it.
+                        Interlocked.Exchange(ref _missingOffset, _position);
+                        return -1;
+                    }
+                    Marshal.Copy(data.Array!, data.Offset, buffer, count);
                     _position += count;
                     return count;
                 }
                 catch (Exception) { return -1; } // Exceptions must never escape a native callback.
             };
-            _seek = (_, offset) => offset < 0 || offset > input.Length ? -1 : _position = offset;
-            _size = _ => input.Length;
+            _seek = (_, offset) => offset < 0 || offset > length ? -1 : _position = offset;
+            _size = _ => length;
             _close = _ => { };
             var callbacks = new Info
             {

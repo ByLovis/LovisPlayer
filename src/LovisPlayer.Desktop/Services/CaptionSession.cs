@@ -16,8 +16,7 @@ internal static class CaptionPrefetch
     public static int Ahead(PlaybackSnapshot state, bool remote)
     {
         if (state.Paused) return PausedAhead;
-        // Keep the audible player ahead of a second network reader when the
-        // demuxer has less than four seconds of playback in reserve.
+        // Used only for sources without a shared range buffer.
         if (remote && !state.Cache.Eof && (state.Cache.Bytes > 0 || state.Cache.BytesPerSecond > 0) &&
             state.Cache.Seconds < 4 * state.Speed) return 1;
         return MaxAhead;
@@ -35,7 +34,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
     private CaptionCache? _cache;
     private CancellationTokenSource? _pending;
     private int _reading = -1, _ahead = CaptionPrefetch.PausedAhead;
-    private bool _remote, _readingAudio, _seeking;
+    private bool _remote, _shared, _readingAudio, _seeking;
     private int _readFailures, _deferredWindow = -1;
     private float[]? _audioBlock;
     private double _blockStart;
@@ -46,7 +45,10 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
     private string? _recent;
     private long _expires;
     public bool Listen => listen;
-    private int? _denied;
+    private double _bufferedUntil;
+    private int _bufferMisses;
+    private long _missingOffset = -1, _lastGrowth, _firstMiss;
+    private double _failedThrough;
     public string? Translated { get; private set; }
 
     public bool Matches(PlaybackTrack track) => track.Id == audio.Id && track.External == audio.External &&
@@ -74,12 +76,16 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             return text;
         }
 
-        _ahead = CaptionPrefetch.Ahead(state, _remote);
+        double horizon = state.Cache.BufferedUntil(state.Position, state.Duration) ?? 0;
+        if (Math.Abs(horizon - _bufferedUntil) > .001) _lastGrowth = Environment.TickCount64;
+        _bufferedUntil = horizon;
+        _ahead = _shared ? Math.Max(0, (int)Math.Ceiling(horizon / Window) - 1 - Current)
+            : CaptionPrefetch.Ahead(state, _remote);
         // Recheck the destination when seeking ends, even for a short jump
         // across a boundary. Don't kill a slow inference on an ordinary tick.
         if (seeking || _seeking || jumped)
         {
-            if (_reading != Current)
+            if (_reading != Current || _shared)
             {
                 _pending?.Cancel();
                 _audioBlock = null;
@@ -100,7 +106,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
         if (translation != null)
         {
             if (!_waiting) translation.Update(Current, _timeline.WindowAt, _cache, _ahead,
-                (int)Math.Clamp(_position * 1000, 0, int.MaxValue));
+                (int)Math.Clamp(_position * 1000, 0, int.MaxValue), _shared ? _bufferedUntil : double.PositiveInfinity);
             Translated = translation.Lookup(line);
         }
         return line?.Text;
@@ -120,23 +126,26 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
         }
         _cache = cache;
         _remote = media?.IsRemote ?? FileLibrary.IsStream(address);
+        _shared = media?.HasPlaybackStore == true;
         long backgroundAfter = 0;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
             int current = Current;
-            if (_denied.HasValue)
-            {
-                // A refusal on speculative work must not throw away already recognized dialogue.
-                if (!_waiting && !_timeline.Has(current))
-                    throw new InvalidDataException($"服务器拒绝额外音轨请求（HTTP {_denied}），可切换到「直接识别播放声音」。");
-                await Task.Delay(200, ct);
-                continue;
-            }
             int next = current;
-            while (next <= current + _ahead && _timeline.Has(next)) next++;
-            if (_waiting || next > current + _ahead || next * Window >= _duration - .001 ||
-                Environment.TickCount64 < _retryAfter || next == _deferredWindow && next > current ||
+            double horizon = _shared ? Math.Min(_bufferedUntil, _duration) : _duration;
+            while (next <= current + _ahead && _timeline.Covers(next, Math.Max(next * Window, _position),
+                Math.Min((next + 1) * Window, horizon))) next++;
+            double start = next * Window, end = Math.Min(start + Window, horizon);
+            double from = _timeline.ContinueAt(next, Math.Max(start, _position), start);
+            // Coalesce a growing tail. When playback is paused the last partial
+            // window is still recognized, without waiting for a full 12 seconds.
+            bool growing = end < Math.Min(start + Window, _duration) && end - from < 4 &&
+                Environment.TickCount64 - _lastGrowth < 850;
+            bool hole = next == _deferredWindow && next > current && (_missingOffset < 0 ||
+                horizon <= _failedThrough + .5 && media?.Buffer?.Contains(_missingOffset) != true);
+            if (_waiting || next > current + _ahead || end <= Math.Max(from, _position) + .001 || growing ||
+                Environment.TickCount64 < _retryAfter || hole ||
                 next > current + (_remote ? 0 : CaptionPrefetch.PausedAhead) && Environment.TickCount64 < backgroundAfter)
             {
                 await Task.Delay(200, ct);
@@ -146,31 +155,44 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             using var pending = _pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var token = pending.Token;
             _reading = next;
-            double start = next * Window, end = Math.Min(start + Window, _duration);
             try
             {
                 if (current == next) status($"正在识别 {Format.Time(start)} 附近的对白…");
                 var lines = cache == null ? null : await cache.ReadAsync(next, token);
                 bool cached = lines != null;
+                double first = start;
                 if (lines == null)
                 {
-                    // The playback budget can change during an asynchronous cache lookup.
                     if (_waiting || next < Current || next > Current + _ahead) continue;
-                    // A little context on either side avoids cutting words at exact window boundaries.
-                    double offset = Math.Max(0, start - 2);
-                    var samples = await SamplesAsync(media, address, offset, Math.Min(end + 2, _duration), token);
+                    double offset = Math.Max(0, from - 2);
+                    if (_shared)
+                    {
+                        if (next == Current && _bufferMisses > 0) offset = Math.Max(from, _position);
+                        if (end > _bufferedUntil + .001 || end <= offset + .001) continue;
+                    }
+                    double stop = Math.Min(end + 2, horizon);
+                    var samples = await SamplesAsync(media, address, offset, stop, token);
                     token.ThrowIfCancellationRequested();
-                    if (samples == null) continue; // Failed reads must never be cached as silence.
+                    if (samples == null) continue; // Never cache a failed read as silence.
                     var segments = samples.Length < 1600 ? [] : await recognizer.DecodeAsync(samples, token);
-                    lines = Clip(segments, offset, start, end);
+                    lines = Clip(segments, offset, from, end);
+                    first = Math.Max(offset, start);
+                    if (from > start && offset <= from && _timeline.WindowAt(next) is { } prefix)
+                    {
+                        first = _timeline.StartAt(next);
+                        lines = [.. prefix, .. lines];
+                    }
                     backgroundAfter = Environment.TickCount64 + CaptionPrefetch.BackgroundIntervalMs;
-                    if (cache != null) await cache.WriteAsync(next, lines, token);
+                    if (cache != null && first <= start && end >= Math.Min(start + Window, _duration))
+                        await cache.WriteAsync(next, lines, token);
                 }
+                else end = Math.Min(start + Window, _duration);
                 token.ThrowIfCancellationRequested();
-                _timeline.Store(next, lines, Current);
-                log?.Write(DiagnosticEvent.SpeechRecognized, loadId, audio.Id, audio.FfmpegIndex, start, end - start, lines.Length);
+                _timeline.Store(next, lines, Current, first, end, _ahead);
+                log?.Write(DiagnosticEvent.SpeechRecognized, loadId, audio.Id, audio.FfmpegIndex, first, end - first, lines.Length);
                 string source = cached ? "本地缓存" : recognizer.Backend;
-                status(Format.Join(source, next < Current ? "识别落后，可改用较小的模型" : $"已识别至 {Format.Time(end)}"));
+                double ready = Math.Min(end, horizon);
+                status(Format.Join(source, next < Current ? "识别落后，可改用较小的模型" : $"已识别至 {Format.Time(ready)}"));
             }
             catch (Exception e) when (token.IsCancellationRequested && !ct.IsCancellationRequested && e is not OutOfMemoryException)
             {
@@ -196,12 +218,13 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
         }
         _audioBlock = null;
         int extra = 0;
-        if (_remote && _cache == null && _reading > Current && _readFailures == 0)
+        if (_remote && _cache == null && _reading > Current && _readFailures == 0 && _deferredWindow != _reading)
         {
             while (extra + 1 < CaptionPrefetch.MaxAudioWindows && _reading + extra < Current + _ahead &&
-                !_timeline.Has(_reading + extra + 1)) extra++;
+                !_timeline.Has(_reading + extra + 1) &&
+                (media?.HasPlaybackStore != true || _bufferedUntil >= end + (extra + 1) * Window)) extra++;
         }
-        double length = Math.Min(_duration, end + extra * Window) - start;
+        double length = Math.Min(_shared ? Math.Min(_duration, _bufferedUntil) : _duration, end + extra * Window) - start;
         var samples = await ReadAudioAsync(media, address, start, length, token);
         token.ThrowIfCancellationRequested();
         if (samples == null || samples.Length <= wanted) return samples;
@@ -212,15 +235,16 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
 
     private void ResetReadFailures()
     {
-        _readFailures = 0;
+        _readFailures = _bufferMisses = 0;
+        _firstMiss = 0;
         _deferredWindow = -1;
+        _missingOffset = -1;
         _retryAfter = 0;
     }
 
     private async Task<float[]?> ReadAudioAsync(MediaSession? media, string address, double offset, double length,
         CancellationToken token)
     {
-        var response = new RelayResponseInfo();
         long started = Environment.TickCount64;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -228,42 +252,57 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
         try
         {
             var samples = media != null
-                ? await media.ReadAudioWindowAsync(audio, offset, length, response, deadline.Token, _duration)
+                ? await media.ReadAudioWindowAsync(audio, offset, length, deadline.Token, _duration)
                 : await CaptionAudio.ReadAsync(address, audio.Id, audio.FfmpegIndex, offset, length, deadline.Token, _duration);
             token.ThrowIfCancellationRequested();
+            if (media?.HasPlaybackStore == true)
+                log?.Write(DiagnosticEvent.SpeechBufferRead, loadId, audio.Id, audio.FfmpegIndex, offset, length,
+                    count: samples.Length, elapsedMs: Environment.TickCount64 - started);
             ResetReadFailures();
             return samples;
         }
+        catch (PlaybackBufferMissException e) when (!token.IsCancellationRequested)
+        {
+            // No upstream read or network retry here. The primary demuxer can still be filling a hole.
+            _retryAfter = Environment.TickCount64 + 650;
+            if (_reading > Current)
+            {
+                _deferredWindow = _reading;
+                _missingOffset = e.Offset;
+                _failedThrough = _bufferedUntil;
+                return null;
+            }
+            if (_firstMiss == 0) _firstMiss = Environment.TickCount64;
+            if (_bufferedUntil > _failedThrough + .5 && Environment.TickCount64 - _firstMiss < 15_000)
+                _bufferMisses = 0;
+            _failedThrough = _bufferedUntil;
+            log?.Write(DiagnosticEvent.SpeechBufferWait, loadId, audio.Id, audio.FfmpegIndex, offset, length,
+                count: ++_bufferMisses, elapsedMs: Environment.TickCount64 - started, code: (e.InnerException as MpvException)?.ErrorCode);
+            if (_bufferMisses >= 8)
+                throw new InvalidDataException("当前播放缓存不足以定位音轨，请改用直接识别播放声音。", e);
+            status("正在等待播放缓存中的音频…");
+            return null;
+        }
         catch (Exception e) when (!token.IsCancellationRequested && e is not OutOfMemoryException)
         {
-            int? http = response.Status ?? (int?)(e as HttpRequestException)?.StatusCode;
             var failure = deadline.IsCancellationRequested || e is OperationCanceledException
                 ? new TimeoutException("读取音轨超时。", e) : e;
             // Count consecutive failed reads, even across ordinary window boundaries.
             // A slow broken source must not gain a fresh retry budget every 12s.
             int attempt = ++_readFailures;
             log?.Write(DiagnosticEvent.SpeechReadFailed, loadId, audio.Id, audio.FfmpegIndex, offset, length,
-                count: attempt, status: http, elapsedMs: Environment.TickCount64 - started,
+                count: attempt, elapsedMs: Environment.TickCount64 - started,
                 error: failure, code: (e as MpvException)?.ErrorCode);
 
-            if (http is >= 400 and < 500 and not (408 or 429))
-            {
-                _denied = http;
-                if (_reading > Current) status($"后续音轨不可用（HTTP {http}），继续显示已识别的字幕。");
-                return null;
-            }
             if (failure is not (TimeoutException or HttpRequestException or IOException or
                 MpvException { ErrorCode: -1 or -13 or -14 or -16 or -17 }) ||
                 failure is FileNotFoundException or DirectoryNotFoundException) throw;
             if (attempt >= MaxReadAttempts)
-            {
-                string detail = http is >= 400 ? $"（HTTP {http}）" : "";
-                throw new InvalidDataException($"连续读取音轨失败{detail}，请稍后重试或切换到「直接识别播放声音」。", failure);
-            }
+                throw new InvalidDataException("连续读取音轨失败，请稍后重试或切换到「直接识别播放声音」。", failure);
 
             // Reserve the last attempt for the playhead. While waiting, the
             // dispatcher can still process a seek, a stop or a track change.
-            _retryAfter = Environment.TickCount64 + (http == 429 ? 3000 : attempt == 1 ? 500 : 1500);
+            _retryAfter = Environment.TickCount64 + (attempt == 1 ? 500 : 1500);
             if (_reading > Current && attempt == MaxReadAttempts - 1)
             {
                 _deferredWindow = _reading;
@@ -328,22 +367,31 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
 
 internal sealed class CaptionTimeline
 {
-    private readonly Dictionary<int, SpeechLine[]> _windows = [];
+    private sealed record Segment(SpeechLine[] Lines, double Start, double End);
+    private readonly Dictionary<int, Segment> _windows = [];
 
     public bool Has(int index) => _windows.ContainsKey(index);
+    public bool Covers(int index, double position, double end) => _windows.TryGetValue(index, out var segment) &&
+        segment.Start <= position + .001 && segment.End >= end - .001;
 
-    public void Store(int index, SpeechLine[] lines, int current)
+    public double ContinueAt(int index, double position, double fallback) =>
+        _windows.TryGetValue(index, out var segment) && segment.Start <= position + .001 ? segment.End : fallback;
+
+    public void Store(int index, SpeechLine[] lines, int current, double start = 0,
+        double end = double.PositiveInfinity, int ahead = 0)
     {
-        _windows[index] = lines;
-        if (_windows.Count > CaptionPrefetch.Capacity) _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - current)));
+        _windows[index] = new(lines, start, end);
+        int limit = Math.Max(CaptionPrefetch.Capacity, ahead + 2);
+        while (_windows.Count > limit) _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - current)));
     }
 
-    public SpeechLine[]? WindowAt(int index) => _windows.GetValueOrDefault(index);
+    public double StartAt(int index) => _windows[index].Start;
+    public SpeechLine[]? WindowAt(int index) => _windows.GetValueOrDefault(index)?.Lines;
 
     public SpeechLine? LineAt(double time)
     {
-        if (time < 0 || !_windows.TryGetValue((int)(time / CaptionCache.WindowSeconds), out var lines)) return null;
-        foreach (var line in lines)
+        if (time < 0 || !_windows.TryGetValue((int)(time / CaptionCache.WindowSeconds), out var segment)) return null;
+        foreach (var line in segment.Lines)
             if (time >= line.Start && time < line.End) return line;
         return null;
     }

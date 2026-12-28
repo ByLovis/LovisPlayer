@@ -30,6 +30,7 @@ internal sealed partial class PlayerWindow
 
     private bool NeedsLoopback(PlaybackSnapshot state) =>
         !state.Seekable || state.Duration <= 0 || state.Editions.Count > 1 ||
+        _session is { HasPlaybackBuffer: false } media && FileLibrary.IsStream(media.Address) ||
         CurrentAudio(state)?.External == true || _session?.Ticket?.Transcoding == true ||
         Path.GetExtension(_session?.Address)?.Equals(".iso", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -117,7 +118,9 @@ internal sealed partial class PlayerWindow
         else
         {
             ToggleSetting("缓存识别结果", _storeSpeech, value => _storeSpeech = value).IsEnabled = !running;
-            Hint("按播放进度最多预读约 2 分钟，暂停时最多处理当前及后两段。远程视频会额外读取数据。部分点播源支持加密缓存原文及译文。");
+            Hint(_session?.HasPlaybackStore == true
+                ? "按视频实际缓冲范围识别。暂停时仍会处理已缓冲内容，开启翻译后可能产生接口费用。"
+                : "最多预读约 2 分钟。暂停时最多处理当前及后两段。");
         }
         Hint("与影片字幕独立显示。可在字幕面板调整字号。");
         Option("返回字幕", false, () => PanelFor("sub"), Glyph.Back);

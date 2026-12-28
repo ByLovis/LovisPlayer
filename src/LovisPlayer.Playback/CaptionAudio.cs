@@ -1,9 +1,16 @@
 using System.Globalization;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using LovisPlayer.Core;
 using Native = LovisPlayer.Playback.MpvNative;
 
 namespace LovisPlayer.Playback;
+
+public sealed class PlaybackBufferMissException(long offset, Exception? inner = null)
+    : IOException("当前播放缓存暂未覆盖这段音频。", inner)
+{
+    public long Offset { get; } = offset;
+}
 
 /// <summary>Read a bounded window of the selected audio, independently of the audible player and its clock.</summary>
 public static class CaptionAudio
@@ -11,22 +18,22 @@ public static class CaptionAudio
     public const int SampleRate = 16_000;
 
     public static Task<float[]> ReadAsync(string address, int audioId, int? ffmpegIndex, double startSeconds,
-        double durationSeconds, CancellationToken ct, double mediaDuration = 0)
+        double durationSeconds, CancellationToken ct, double mediaDuration = 0, PlaybackBytes? buffered = null)
     {
         if (audioId <= 0) throw new ArgumentOutOfRangeException(nameof(audioId));
         if (!double.IsFinite(startSeconds) || startSeconds < 0) throw new ArgumentOutOfRangeException(nameof(startSeconds));
         if (!double.IsFinite(durationSeconds) || durationSeconds is < (1.0 / SampleRate) or > 120)
             throw new ArgumentOutOfRangeException(nameof(durationSeconds));
         if (!double.IsFinite(mediaDuration) || mediaDuration < 0) throw new ArgumentOutOfRangeException(nameof(mediaDuration));
-        return Task.Run(() => ReadWindowAsync(address, audioId, ffmpegIndex, startSeconds, durationSeconds, mediaDuration, ct), ct);
+        return Task.Run(() => ReadWindowAsync(address, audioId, ffmpegIndex, startSeconds, durationSeconds, mediaDuration, ct, buffered), ct);
     }
 
     private static async Task<float[]> ReadWindowAsync(string address, int aid, int? index, double start, double length,
-        double duration, CancellationToken ct)
+        double duration, CancellationToken ct, PlaybackBytes? buffered)
     {
-        var input = PlaybackInput.Resolve(address);
-        if (input.IsDisc) throw new InvalidDataException("光盘暂不支持实时字幕。");
         ct.ThrowIfCancellationRequested();
+        if (buffered is { Length: <= 0 }) throw new PlaybackBufferMissException(0);
+        var input = buffered == null ? null : new Native.ReadOnlyStream(buffered, ct);
 
         // mpv's PCM output runs unpaced and writes raw float samples. Drain even after the requested
         // length (packet rounding) so a blocked writer cannot pin teardown on a seek or cancellation.
@@ -38,8 +45,10 @@ public static class CaptionAudio
         var received = ReceiveAsync(pipe, data, stop.Token);
         try
         {
-            var (first, audioEnd) = Decode(input.Path, name, aid, index, start, length, duration, ct);
+            var (first, audioEnd) = Decode(address, name, aid, index, start, length, duration, ct, input);
             ct.ThrowIfCancellationRequested();
+            if (input is { MissingOffset: >= 0 } && (first == null || first >= start + length))
+                throw new PlaybackBufferMissException(input.MissingOffset);
             if (first == null) return [];
             if (first >= start + length) return new float[data.Length / sizeof(float)];
             int bytes;
@@ -56,7 +65,8 @@ public static class CaptionAudio
             int size = Math.Clamp(count + offset, 0, limit);
             // A truncated network response can look like normal EOF to the demuxer.
             // Keep short final packets and allow audio to finish before the video.
-            if (size == 0 || (start + length < audioEnd - .5 && size < limit - SampleRate / 2))
+            if (size == 0 || (start + length < audioEnd - .5 || input is { MissingOffset: >= 0 }) &&
+                size < limit - SampleRate / 2)
                 throw new IOException("音轨片段提前中断，未收到完整的音频采样。");
             // Avoid accumulating sub-millisecond packet rounding over sequential windows.
             float[] samples = new float[limit - size <= SampleRate / 1000 ? limit : size];
@@ -67,6 +77,11 @@ public static class CaptionAudio
                 samples[i] = float.IsFinite(sample) ? Math.Clamp(sample, -1, 1) : 0;
             }
             return samples;
+        }
+        catch (Exception e) when (e is not PlaybackBufferMissException && input is { MissingOffset: >= 0 } && !ct.IsCancellationRequested &&
+            e is IOException or MpvException or InvalidDataException)
+        {
+            throw new PlaybackBufferMissException(input.MissingOffset, e);
         }
         finally
         {
@@ -87,7 +102,7 @@ public static class CaptionAudio
     }
 
     private static (double? First, double AudioEnd) Decode(string path, string pipeName, int aid, int? index,
-        double start, double length, double duration, CancellationToken ct)
+        double start, double length, double duration, CancellationToken ct, Native.ReadOnlyStream? stream)
     {
         var options = PlaybackProfile.Startup(0);
         options["vid"] = options["sid"] = options["sub-auto"] = options["audio-file-auto"] = "no";
@@ -103,6 +118,12 @@ public static class CaptionAudio
         options["aid"] = aid.ToString(CultureInfo.InvariantCulture);
         options["start"] = start.ToString("F6", CultureInfo.InvariantCulture);
         options["length"] = length.ToString("F6", CultureInfo.InvariantCulture);
+        if (stream != null)
+        {
+            options["access-references"] = options["ordered-chapters"] = "no";
+            options["demuxer-lavf-o"] = "protocol_whitelist=lovispreview";
+            options["stream-buffer-size"] = "64KiB";
+        }
 
         nint handle = Native.Create();
         if (handle == 0) throw new MpvException(-3);
@@ -111,7 +132,13 @@ public static class CaptionAudio
             foreach (var (key, value) in options) Native.Check(Native.Option(handle, key, value));
             Native.Check(Native.Initialize(handle));
             ct.ThrowIfCancellationRequested();
-            Native.Load(handle, path, "");
+            if (stream != null) stream.Open(handle);
+            else
+            {
+                var input = PlaybackInput.Resolve(path);
+                if (input.IsDisc) throw new InvalidDataException("光盘暂不支持实时字幕。");
+                Native.Load(handle, input.Path, "");
+            }
             long deadline = Environment.TickCount64 + 60_000;
             double? first = null;
             while (Environment.TickCount64 < deadline)
@@ -157,7 +184,11 @@ public static class CaptionAudio
             }
             throw new TimeoutException("读取音轨超时，请稍后重试。");
         }
-        finally { Native.Destroy(handle); }
+        finally
+        {
+            Native.Destroy(handle);
+            GC.KeepAlive(stream);
+        }
     }
 
     private static double? Timestamp(nint handle, string property) =>

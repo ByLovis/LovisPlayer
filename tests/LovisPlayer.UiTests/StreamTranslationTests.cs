@@ -47,10 +47,11 @@ internal static partial class Program
         var root = Directory.CreateTempSubdirectory("LovisPlayer-stream-");
         try
         {
-            int limit = mode == "--speech-ahead" ? 9 : 5;
+            int limit = mode == "--speech-ahead" ? 9 : 7;
             var calls = new LiveCalls(limit);
             using var app = new PlayerServices(root.FullName, translationHttp: new(calls));
-            app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false, BufferMb = 32 };
+            app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false };
+            if (mode != "--speech-ahead") app.Settings.Player.BufferMb = 32;
             app.Settings.KeepHistory = app.Settings.ReportProgress = app.Settings.Danmaku.Enabled = false;
             app.Settings.SubtitleTranslation = new()
             {
@@ -133,6 +134,20 @@ internal static partial class Program
                     var observed = await engine.ReadDecodedSubtitlesAsync(player.State.LoadId, sid, CancellationToken.None);
                     Console.WriteLine($"  Already decoded {observed.Length} subtitle cues. Range {observed.FirstOrDefault()?.StartMs} - {observed.LastOrDefault()?.EndMs} ms.");
                 }
+                async Task<double> StableBuffer()
+                {
+                    double lastEnd = 0;
+                    var stable = Stopwatch.StartNew();
+                    await Wait(() =>
+                    {
+                        double end = player.State.Cache.BufferedUntil(player.State.Position, player.State.Duration) ?? 0;
+                        if (Math.Abs(lastEnd - end) > .001) stable.Restart();
+                        lastEnd = end;
+                        return end > player.State.Position + 10 && stable.Elapsed.TotalSeconds >= 1;
+                    }, "stable paused buffer");
+                    Console.WriteLine($"  Paused buffer to {lastEnd:F2}s, {player.State.Cache.Bytes / 1048576} MiB.");
+                    return lastEnd;
+                }
                 player.Reveal();
                 Fire(ui.Subtitle);
                 if (speechModel != null)
@@ -159,14 +174,12 @@ internal static partial class Program
                                 (Control<TextBlock>("实时字幕状态").Text.Contains(Format.Time(boundary)) ||
                                  FindButtons(ui, "改用播放声音识别").Any()), "recognition after seek");
                         }
-                        bool denied = FindButtons(ui, "改用播放声音识别").Any();
-                        if (denied && !Control<TextBlock>("实时字幕状态").Text.Contains("HTTP"))
-                            throw new TestFailure("Audio extraction failed without a server status.");
+                        if (FindButtons(ui, "改用播放声音识别").Any())
+                            throw new TestFailure("Could not read the playing stream without loopback.");
                         if (calls.Sent != 0 || !player.State.Started || !player.State.Muted)
                             throw new TestFailure("Audio recognition changed playback or submitted text.");
-                        await DiagnosticLogChecks.PrintStagesAsync(app.Log);
-                        Console.WriteLine(denied ? "PASS  Server refusal identified and manual playback audio option offered." :
-                            "PASS  Real Emby audio pre-read and speech recognition.");
+                        await DiagnosticLogChecks.RunAsync(app.Log, root.FullName, requireAudioSeek: true);
+                        Console.WriteLine("PASS  Real Emby audio from playback bytes before and after seek.");
                         return;
                     }
                     await Wait(() => Control<TextBlock>("实时字幕状态").Text.Contains("已识别至"), "speech prefetch");
@@ -198,36 +211,68 @@ internal static partial class Program
                     Console.WriteLine($"PASS  Real speech, translation, fixed placement, scaled text {firstSize:F1} -> {target.FontSize:F1} DIP.");
                     if (mode == "--speech-ahead")
                     {
-                        await engine.SetAsync("pause", "no");
-                        var timer = Stopwatch.StartNew();
-                        int recognized = 0, translated = 0;
-                        while (translated < 4 || recognized < 4)
+                        await Wait(() => player.State.Paused && player.State.Cache.Seconds >= 44, "paused video cache");
+                        double until = player.State.Cache.BufferedUntil(player.State.Position, player.State.Duration)!.Value;
+                        async Task FollowAsync(double boundary)
                         {
-                            if (timer.Elapsed.TotalSeconds > 60 || calls.Sent > limit)
-                                throw new TestFailure("Speech did not advance beyond the former three-window limit.");
-                            await Task.Delay(250);
-                            await app.Log.FlushAsync();
-                            int current = (int)(player.State.Position / CaptionCache.WindowSeconds);
-                            foreach (string file in Directory.EnumerateFiles(app.Log.DirectoryPath, "events-*.jsonl"))
+                            double recognizedUntil = 0;
+                            var timer = Stopwatch.StartNew();
+                            int recognized = 0, translated = 0, report = 0;
+                            var outstanding = new Dictionary<int, int>();
+                            while (translated < 4 || recognized < 4 || recognizedUntil < boundary - .2 || outstanding.Count > 0)
                             {
-                                using var input = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                                using var reader = new StreamReader(input);
-                                while (reader.ReadLine() is { } line)
+                                if (timer.Elapsed.TotalSeconds > 60 || calls.Sent > limit)
+                                    throw new TestFailure("Speech and dialogue translation did not reach the paused playback boundary.");
+                                await Task.Delay(250);
+                                if (timer.Elapsed.TotalSeconds >= report)
                                 {
-                                    using var row = System.Text.Json.JsonDocument.Parse(line);
-                                    var data = row.RootElement;
-                                    if (!data.TryGetProperty("position", out var position)) continue;
-                                    int horizon = 1 + (int)(position.GetDouble() / CaptionCache.WindowSeconds) - current;
-                                    switch (data.GetProperty("event").GetString())
+                                    report += 5;
+                                    var buffer = player.State.Cache;
+                                    Console.WriteLine($"  Playback {player.State.Position:F1}s, cache {buffer.Seconds:F1}s / {buffer.Bytes / 1048576} MiB, horizons {recognized} / {translated}.");
+                                }
+                                await app.Log.FlushAsync();
+                                int current = (int)(player.State.Position / CaptionCache.WindowSeconds);
+                                outstanding.Clear();
+                                foreach (string file in Directory.EnumerateFiles(app.Log.DirectoryPath, "events-*.jsonl"))
+                                {
+                                    using var input = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                                    using var reader = new StreamReader(input);
+                                    while (reader.ReadLine() is { } line)
                                     {
-                                        case "SpeechRecognized": recognized = Math.Max(recognized, horizon); break;
-                                        case "SpeechTranslated": translated = Math.Max(translated, horizon); break;
+                                        using var row = System.Text.Json.JsonDocument.Parse(line);
+                                        var data = row.RootElement;
+                                        if (!data.TryGetProperty("position", out var position)) continue;
+                                        int horizon = 1 + (int)(position.GetDouble() / CaptionCache.WindowSeconds) - current;
+                                        switch (data.GetProperty("event").GetString())
+                                        {
+                                            case "SpeechRecognized":
+                                                int count = data.GetProperty("count").GetInt32();
+                                                if (count > 0) outstanding[horizon] = count;
+                                                recognized = Math.Max(recognized, horizon);
+                                                recognizedUntil = Math.Max(recognizedUntil, position.GetDouble() + data.GetProperty("duration").GetDouble());
+                                                break;
+                                            case "SpeechTranslated":
+                                                if (outstanding.GetValueOrDefault(horizon) == data.GetProperty("count").GetInt32())
+                                                    outstanding.Remove(horizon);
+                                                translated = Math.Max(translated, horizon);
+                                                break;
+                                        }
                                     }
                                 }
                             }
+                            if (!player.State.Paused || recognizedUntil > boundary + .2)
+                                throw new TestFailure("Recognition exceeded the available playback range.");
+                            Console.WriteLine($"PASS  Audio processed through {recognizedUntil:F2}s, video buffered to {boundary:F2}s.");
+                            Console.WriteLine($"PASS  All recognized dialogue translated across {recognized} windows, {calls.Sent} calls.");
                         }
+                        await FollowAsync(until);
+                        await engine.SetAsync("pause", "no");
+                        await Wait(() => player.State.Position >= at + 5, "resume after paused prefetch");
                         await engine.SetAsync("pause", "yes");
-                        Console.WriteLine($"PASS  Live recognition and translation reached {recognized} and {translated} windows, {calls.Sent} calls.");
+                        double more = await StableBuffer();
+                        if (more <= until + 1) throw new TestFailure("Resume did not advance the playback buffer.");
+                        await FollowAsync(more);
+                        Console.WriteLine($"PASS  Resumed audio followed the new buffer to {more:F2}s.");
                     }
                     await DiagnosticLogChecks.RunAsync(app.Log, root.FullName);
                     return;
@@ -235,6 +280,7 @@ internal static partial class Program
                 void Enable(bool value) => Control<CheckBox>("在线字幕翻译").IsChecked = value;
                 string Status() => Control<TextBlock>("翻译状态").Text;
                 bool Active() => player.State.Tracks.Any(t => t.Translated && t.Selected);
+                double firstBoundary = await StableBuffer();
                 var elapsed = Stopwatch.StartNew();
                 Enable(true);
                 string last = "";
@@ -252,17 +298,15 @@ internal static partial class Program
                             throw new TestFailure("Translation stopped at " + elapsed.Elapsed.TotalSeconds.ToString("F1") + "s.");
                     }
                     if (Active() && first < 0) first = elapsed.Elapsed.TotalSeconds;
-                    return Active() && (status.Contains(sidecar ? "翻译完成并已缓存" : "已翻译") ||
-                        mode == "--emby" && status.StartsWith("正在翻译") && !status.Contains("跟随播放"));
+                    return Active() && status.Contains("已翻译");
                 }, "first translated section");
                 double total = elapsed.Elapsed.TotalSeconds;
                 if (first < 0 || !player.State.Paused || Math.Abs(player.State.Position - at) > .2 ||
                     await engine.GetAsync("secondary-sub-visibility") != "no" || await engine.GetAsync("secondary-sid") != sid.ToString())
                     throw new TestFailure("Source visibility, position or paused state changed.");
                 Console.WriteLine($"  First publication {first:F2}s, section complete {total:F2}s, requests {calls.Sent}, peak {calls.Peak}.");
-                bool wholeTrack = mode == "--emby" && !Status().Contains("跟随播放");
-                if (calls.Peak < 2 || calls.Peak > 3 || !wholeTrack && first >= total)
-                    throw new TestFailure("No progressive or concurrent translation.");
+                if (calls.Sent < 1 || calls.Peak > 3 || sidecar && (calls.Peak < 2 || first >= total))
+                    throw new TestFailure("Unexpected request count or missing progressive publication.");
                 var text = await engine.GetAsync("sub-text");
                 if (text?.Any(c => c is >= '\u4e00' and <= '\u9fff') != true)
                     throw new TestFailure("No Chinese text at the selected playhead.");
@@ -274,45 +318,14 @@ internal static partial class Program
                     await Task.Delay(500);
                     await MeasurePairAsync(engine, true);
                 }
-                if (mode == "--advance")
-                {
-                    // Let real playback trigger the next section. Pause again to
-                    // prevent speculative requests beyond these two sections.
-                    await engine.SetAsync("pause", "no");
-                    await Wait(() => Status().StartsWith("正在") || Status().Contains("预读失败"), "next section");
-                    await engine.SetAsync("pause", "yes");
-                    await Wait(() => Status().Contains("已翻译") || Status().Contains("预读失败") ||
-                        Status().Contains("没有对白"), "prefetch");
-                    if (Status().Contains("预读失败") || !Active())
-                        throw new TestFailure("Next section failed or current section was dropped.");
-                    int afterPrefetch = calls.Sent;
-                    foreach (var pos in new[] { (at / 40 + 1) * 40 + 3, at })
-                    {
-                        await engine.CommandAsync("seek", pos.ToString(), "absolute+exact");
-                        await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - pos) < .2, "cross-section seek");
-                        await Task.Delay(350);
-                        if (!Active() || calls.Sent != afterPrefetch) throw new TestFailure("Re-requested a loaded range.");
-                    }
-                    if (await engine.GetAsync("sub-text") != text) throw new TestFailure("Previous translation changed on seek.");
-                    Console.WriteLine($"PASS  Next section, seek and return to the prior dialogue. {calls.Sent} requests total.");
-                }
                 Enable(false);
                 await Wait(() => !Active(), "source restore");
                 if (await engine.GetAsync("sid") != sid.ToString()) throw new TestFailure("Original subtitle not restored.");
-                if (mode == "--emby")
-                {
-                    await DiagnosticLogChecks.PrintStagesAsync(app.Log);
-                    if (wholeTrack)
-                    {
-                        Console.WriteLine("PASS  Real Emby full-track extraction, partial translation and original restoration.");
-                        return;
-                    }
-                }
                 int sent = calls.Sent;
                 Enable(true);
                 await Wait(() => Active() && Status().Contains("已使用本地译文"), "section cache");
                 if (calls.Sent != sent) throw new TestFailure("Translation cache unexpectedly called API.");
-                if (mode == "--emby" && at + 80 < player.State.Duration)
+                if (mode is "--emby" or "--advance" && at + 80 < player.State.Duration)
                 {
                     int next = at + 41;
                     await engine.CommandAsync("seek", next.ToString(), "absolute+exact");
@@ -321,12 +334,18 @@ internal static partial class Program
                     if (calls.Sent <= sent || await engine.GetAsync("sub-text") is not { Length: > 0 } nextText ||
                         !nextText.Any(c => c is >= '\u4e00' and <= '\u9fff'))
                         throw new TestFailure("Missing translated dialogue after seek.");
-                    Console.WriteLine($"PASS  Decoded subtitle seek and resumed translation. {calls.Sent} requests total.");
+                    int afterSeek = calls.Sent;
+                    await engine.CommandAsync("seek", at.ToString(), "absolute+exact");
+                    await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - at) < .3 &&
+                        Active() && Status().Contains("已使用本地译文"), "cached dialogue after return seek");
+                    if (calls.Sent != afterSeek || await engine.GetAsync("sub-text") != text)
+                        throw new TestFailure("Previous translation changed or was re-requested on seek.");
+                    Console.WriteLine($"PASS  Decoded subtitle seek and return. {calls.Sent} requests total.");
                 }
                 Enable(false);
                 await Wait(() => !Active(), "deactivation");
-                await DiagnosticLogChecks.RunAsync(app.Log, root.FullName);
-                Console.WriteLine("PASS  Network playback, genuine translation, progressive rendering, original restoration, scoped cache.");
+                await DiagnosticLogChecks.RunAsync(app.Log, root.FullName, firstBoundary: sidecar ? null : firstBoundary);
+                Console.WriteLine("PASS  Network playback, genuine translation, original restoration, scoped cache.");
             }
             catch
             {

@@ -18,7 +18,7 @@ public sealed record PreviewFrame(int Width, int Height, byte[] Bgr32)
         ct.ThrowIfCancellationRequested();
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timer.CancelAfter(TimeSpan.FromSeconds(8));
-        var stream = new Native.PreviewStream(input, timer.Token);
+        var stream = new Native.ReadOnlyStream(input, timer.Token);
         var handle = Native.Create();
         if (handle == 0) throw new MpvException(-3);
         try

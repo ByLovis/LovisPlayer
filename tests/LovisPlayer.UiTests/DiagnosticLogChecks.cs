@@ -36,7 +36,8 @@ internal static partial class Program
 
         // Check the live run before introducing any test events. Never clear or
         // change the state of the player's log, even if an assertion fails.
-        internal static async Task RunAsync(DiagnosticLog log, string root)
+        internal static async Task RunAsync(DiagnosticLog log, string root,
+            double? firstBoundary = null, bool requireAudioSeek = false)
         {
             var scratch = Directory.CreateDirectory(Path.Combine(root, "log-check-" + Guid.NewGuid().ToString("N")));
             string archive = Path.Combine(scratch.FullName, "stream.zip");
@@ -49,6 +50,27 @@ internal static partial class Program
             if (!events.Contains(nameof(DiagnosticEvent.PlaybackStarted)) ||
                 (!translated && !events.Contains(nameof(DiagnosticEvent.SpeechStarted))))
                 throw new TestFailure("Missing live playback or translation events in the diagnostic log.");
+
+            if (firstBoundary.HasValue && (!events.Contains(nameof(DiagnosticEvent.SubtitleExtractDecoded)) ||
+                events.Overlaps([nameof(DiagnosticEvent.SubtitleExtractEmby), nameof(DiagnosticEvent.SubtitleExtractWindow),
+                    nameof(DiagnosticEvent.SubtitleExtractFile), nameof(DiagnosticEvent.SubtitleFallback)])))
+                throw new TestFailure("Expected only the playing subtitle decoder to supply network dialogue.");
+            if (firstBoundary is { } expected)
+            {
+                var entry = records.FirstOrDefault(row => row.GetProperty("event").GetString() == nameof(DiagnosticEvent.SubtitleBufferRead));
+                if (entry.ValueKind == JsonValueKind.Undefined || entry.GetProperty("count").GetInt32() < 2)
+                    throw new TestFailure("Could not extract future subtitle lines from the playback buffer.");
+                double end = entry.GetProperty("position").GetDouble() + entry.GetProperty("duration").GetDouble();
+                if (Math.Abs(end - expected) > .2) throw new TestFailure("Incorrect subtitle prefetch horizon.");
+                Console.WriteLine($"PASS  {entry.GetProperty("count").GetInt32()} buffered cues, read to {end:F2}s, video buffered to {expected:F2}s.");
+            }
+            if (events.Contains(nameof(DiagnosticEvent.SpeechStarted)))
+            {
+                int reads = records.Count(row => row.GetProperty("event").GetString() == nameof(DiagnosticEvent.SpeechBufferRead));
+                if (reads < (requireAudioSeek ? 2 : 1) || !events.Contains(nameof(DiagnosticEvent.SpeechRecognized)) ||
+                    events.Overlaps([nameof(DiagnosticEvent.SpeechReadFailed), nameof(DiagnosticEvent.SpeechError)]))
+                    throw new TestFailure("Did not recognize speech from playback bytes.");
+            }
 
             // The app may still be writing. Read only complete lines and allow
             // concurrent opens for append or rotation.

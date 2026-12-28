@@ -78,6 +78,11 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     public List<SubtitleFile> Subtitles { get; } = [];
     public bool SyncWarning => Volatile.Read(ref _syncWarning);
     public bool IsRemote { get; private set; }
+    private PlaybackBytes? _playbackBytes;
+    internal PlaybackBytes? Buffer => _playbackBytes;
+    internal bool HasPlaybackStore => _playbackBytes != null;
+    internal bool HasPlaybackBuffer => _playbackBytes is { Length: > 0 };
+    private PlaybackBytes NewBuffer() => _playbackBytes = new(Math.Clamp(app.Settings.Player.CacheLimitMiB + 16, 32, 96));
     public long? Received => _relayedMedia ? _relay?.MediaBytesReceived : null;
     private bool _relayedMedia;
     public long PreloadedBytes => _relay?.PreloadedBytes ?? 0;
@@ -110,7 +115,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
                 throw new InvalidDataException("远程 ISO 请先挂载为 Windows 共享或下载到本机，再打开镜像。");
             _relay = app.CreateRelay();
             string? extension = Ticket.Transcoding ? "m3u8" : Ticket.Source.Container?.Split(',').FirstOrDefault();
-            Address = _relay.Register(Ticket.Media, extension);
+            Address = _relay.Register(Ticket.Media, extension, playbackBytes: Ticket.Transcoding ? null : NewBuffer());
             foreach (var ext in Ticket.Subtitles)
                 Subtitles.Add(new(_relay.Register(ext.Media, ext.Extension, subtitle: true), ext.Label, ext.Language, ext.Default, ext.Index));
         }
@@ -175,9 +180,12 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     private string Register(FileResource file, string originalPath, bool subtitle = false)
     {
-        if (!file.RequiresRelay) return file.Address;
+        bool share = !subtitle && Uri.TryCreate(file.Address, UriKind.Absolute, out var uri) &&
+            Endpoints.IsWeb(uri) && !FileLibrary.IsPlaylist(uri.AbsolutePath) &&
+            !uri.AbsolutePath.EndsWith(".mpd", StringComparison.OrdinalIgnoreCase);
+        if (!share && !file.RequiresRelay) return file.Address;
         _relay ??= app.CreateRelay();
-        return _relay.RegisterFile(file, Path.GetExtension(originalPath), subtitle);
+        return _relay.RegisterFile(file, Path.GetExtension(originalPath), subtitle, playbackBytes: share ? NewBuffer() : null);
     }
 
     public DanmuQuery? CommentQuery(bool allowFileNames)
@@ -208,13 +216,15 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     }
 
     public Task<float[]> ReadAudioWindowAsync(PlaybackTrack audio, double start, double duration,
-        RelayResponseInfo response, CancellationToken ct, double mediaDuration = 0)
+        CancellationToken ct, double mediaDuration = 0)
     {
         ct.ThrowIfCancellationRequested();
-        Task<float[]> Read(string address) => CaptionAudio.ReadAsync(address, audio.Id, audio.FfmpegIndex,
-            start, duration, ct, mediaDuration);
-        if (_relay == null || Ticket is not { Transcoding: false } ticket) return Read(Address);
-        return _relay.ReadTrackAsync(ticket.Media, ticket.Source.Container?.Split(',').FirstOrDefault(), response, Read);
+        // The auxiliary decoder never gets an HTTP URL. In particular a cache miss
+        // is not permission to open a second stream against the media server.
+        if (_playbackBytes == null && FileLibrary.IsStream(Address))
+            throw new InvalidDataException("此网络流无法共享音频缓存，请改用直接识别播放声音。");
+        return CaptionAudio.ReadAsync(_playbackBytes == null ? Address : "", audio.Id, audio.FfmpegIndex,
+            start, duration, ct, mediaDuration, _playbackBytes);
     }
 
     public string? SubtitleContext()
@@ -287,6 +297,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     public void Tick(PlaybackSnapshot snapshot, double clock)
     {
+        _playbackBytes?.ConfigureForward(snapshot.Cache.Bytes);
         if (!CanSample(snapshot)) return;
         var state = State(snapshot);
         if (_lastState == null)
@@ -363,6 +374,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     internal void SamplePosition(PlaybackSnapshot snapshot)
     {
+        _playbackBytes?.ConfigureForward(snapshot.Cache.Bytes);
         if (!CanSample(snapshot)) return;
         var state = State(snapshot);
         if (_lastState == null) StartReporting(state);
@@ -423,6 +435,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     {
         var relay = _relay;
         _relay = null;
+        _playbackBytes?.Clear();
+        _playbackBytes = null;
         var report = CompleteAsync(finished);
         return (relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, report);
     }

@@ -11,20 +11,20 @@ public sealed partial class MediaRelay
     // This store belongs to a single opaque registration, never to a URL, library or account.
     // Only committed bytes are published. A seek or an early handoff can safely read a snapshot
     // while the last cancellable write is in flight.
-    private sealed class MediaPrefix(string path, long length, bool ranges, HttpResponseMessage response) : IDisposable
+    private sealed class MediaPrefix(string path, MediaRange source, HttpResponseMessage response) : IDisposable
     {
         private long _written;
-        private readonly string? _etag = response.Headers.ETag?.ToString();
-        private readonly DateTimeOffset? _modified = response.Content.Headers.LastModified;
+        private readonly bool _ranges = response.StatusCode == HttpStatusCode.PartialContent;
         private readonly Microsoft.Win32.SafeHandles.SafeFileHandle _file = File.OpenHandle(
             Path.Combine(Path.GetTempPath(), $"LovisPlayer-{Guid.NewGuid():N}.tmp"), FileMode.CreateNew,
             FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous | FileOptions.RandomAccess | FileOptions.DeleteOnClose);
 
-        public long Length { get; } = length;
+        public MediaRange Source { get; } = source;
+        public long Length => Source.Total;
         public string Mime { get; } = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
         public long Written => Interlocked.Read(ref _written);
         private volatile bool _invalid;
-        public long Available => !_invalid && (ranges || Written == Length) ? Written : 0;
+        public long Available => !_invalid && (_ranges || Written == Length) ? Written : 0;
         public bool Invalidated => _invalid;
         public void Invalidate() => _invalid = true;
 
@@ -36,10 +36,6 @@ public sealed partial class MediaRelay
 
         public ValueTask<int> ReadAsync(Memory<byte> block, long offset, CancellationToken ct) =>
             RandomAccess.ReadAsync(_file, block, offset, ct);
-
-        public bool MatchesValidators(HttpResponseMessage other) =>
-            (_etag == null || other.Headers.ETag?.ToString() == _etag) &&
-            (_modified == null || other.Content.Headers.LastModified == _modified);
 
         public PrefixHit? Match(Input input)
         {
@@ -90,8 +86,10 @@ public sealed partial class MediaRelay
         }
     }
 
-    private sealed record Segment(HttpResponseMessage Response, long Last, long Total) : IDisposable
+    private sealed record Segment(HttpResponseMessage Response, MediaRange Range) : IDisposable
     {
+        public long Last => Range.Last;
+        public long Total => Range.Total;
         public void Dispose() => Response.Dispose();
     }
 
@@ -109,21 +107,15 @@ public sealed partial class MediaRelay
             var fetched = await OpenAsync(http, file, false, new RangeHeaderValue(from, to), false, ct, speculative: true)
                 .ConfigureAwait(false);
             response = fetched.Response;
-            var headers = response.Content.Headers;
-            if (!fetched.Manifest && headers.ContentEncoding.All(e => e.Equals("identity", StringComparison.OrdinalIgnoreCase)))
+            if (!fetched.Manifest && MediaRange.Read(response) is { } range && range.First == from && range.Last <= to)
             {
                 if (response.StatusCode == HttpStatusCode.PartialContent &&
-                    headers.ContentRange is { From: long start, To: long end, Length: long total } range &&
-                    range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) && start == from && end <= to && end < total &&
-                    (end == to || end == total - 1 || end + 1 - start >= 64 * 1024) &&
-                    (headers.ContentLength is not long size || size == end + 1 - start) &&
-                    (cache == null || total == cache.Length && cache.MatchesValidators(response)))
-                    return new(response, end, total);
+                    (range.Last == to || range.Last == range.Total - 1 || range.Last + 1 - from >= 64 * 1024) &&
+                    (cache == null || cache.Source.Matches(range)))
+                    return new(response, range);
 
                 // A range-ignoring server is useful only when the entire file fits.
-                if (cache == null && from == 0 && response.StatusCode == HttpStatusCode.OK &&
-                    headers.ContentRange == null && headers.ContentLength is long length && length > 0 && length - 1 <= to)
-                    return new(response, length - 1, length);
+                if (cache == null && response.StatusCode == HttpStatusCode.OK) return new(response, range);
             }
         }
         catch (Exception e) when (!ct.IsCancellationRequested && e is IOException or HttpRequestException or NotSupportedException) { }
@@ -168,7 +160,7 @@ public sealed partial class MediaRelay
                 if (prefix == null)
                 {
                     target = Math.Min(budget, part.Total);
-                    prefix = new MediaPrefix(path, part.Total, part.Response.StatusCode == HttpStatusCode.PartialContent, part.Response);
+                    prefix = new MediaPrefix(path, part.Range, part.Response);
                     Volatile.Write(ref _prefix, prefix);
                 }
                 using var source = await part.Response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -186,7 +178,8 @@ public sealed partial class MediaRelay
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private async Task ForwardTailAsync(WebMedia file, PrefixHit hit, Segment? first, NetworkStream stream, CancellationTokenSource deadline)
+    private async Task ForwardTailAsync(WebMedia file, PrefixHit hit, Segment? first, NetworkStream stream,
+        CancellationTokenSource deadline, PlaybackCapture? capture)
     {
         long offset = hit.CachedEnd;
         while (offset <= hit.Last)
@@ -196,13 +189,14 @@ public sealed partial class MediaRelay
                 ? await OpenRangeAsync(file, hit.Cache, offset, hit.Last, deadline.Token).ConfigureAwait(false) : null;
             var part = first ?? next;
             first = null;
-            if (part == null || !await ForwardBodyAsync(part.Response, stream, false, deadline, part.Last + 1 - offset)
-                .ConfigureAwait(false)) return;
+            if (part == null || !await ForwardBodyAsync(part.Response, stream, false, deadline, capture, part.Range,
+                part.Last + 1 - offset).ConfigureAwait(false)) return;
             offset = part.Last + 1;
         }
     }
 
-    private async Task ServePrefixAsync(PrefixHit hit, NetworkStream stream, CancellationTokenSource deadline)
+    private async Task ServePrefixAsync(PrefixHit hit, NetworkStream stream, CancellationTokenSource deadline,
+        PlaybackCapture? capture)
     {
         if (hit.First > hit.Last)
         {
@@ -229,6 +223,7 @@ public sealed partial class MediaRelay
                 if (read == 0) throw new EndOfStreamException();
                 await stream.WriteAsync(buffer.AsMemory(0, read), deadline.Token).ConfigureAwait(false);
                 Interlocked.Add(ref _bytes, read);
+                capture?.Store(hit.Cache.Source, offset, buffer.AsSpan(0, read));
                 offset += read;
             }
         }

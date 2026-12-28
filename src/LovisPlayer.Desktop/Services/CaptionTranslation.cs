@@ -13,7 +13,7 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
     private readonly Dictionary<int, Window> _windows = [];
     private Window? _partial;
     private CancellationTokenSource? _pending;
-    private int _reading, _missed, _positionMs;
+    private int _reading, _missed, _positionMs, _current, _capacity = CaptionPrefetch.Capacity;
     private long _backgroundAfter;
     private string? _liveSource, _liveText;
     private bool _failed, _disposed;
@@ -34,20 +34,24 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
     // Follow the recognizer's budget. Pause or a low media buffer can shrink
     // that budget without discarding an already-paid request. Seeks call Pause.
     public void Update(int current, Func<int, SpeechLine[]?> windowAt, CaptionCache? cache,
-        int ahead = CaptionPrefetch.PausedAhead, int positionMs = 0)
+        int ahead = CaptionPrefetch.PausedAhead, int positionMs = 0, double bufferedUntil = double.PositiveInfinity)
     {
         if (Stopped || _failed) return;
         Volatile.Write(ref _positionMs, positionMs);
+        _current = current;
+        _capacity = Math.Max(CaptionPrefetch.Capacity, ahead + 2);
         if (_pending != null)
         {
-            if (_reading >= current - 1 && _reading <= current + CaptionPrefetch.MaxAhead) return;
+            if (_reading >= current - 1 && _reading <= current + Math.Max(ahead, CaptionPrefetch.MaxAhead)) return;
             Pause();
         }
-        int last = current + Math.Clamp(ahead, 0, CaptionPrefetch.MaxAhead);
+        int last = current + Math.Max(ahead, 0);
         for (int next = current; next <= last; next++)
         {
             var lines = windowAt(next);
             if (lines == null) return;
+            if (lines.Length > 0 && lines[^1].End > bufferedUntil)
+                lines = lines.Where(line => line.End <= bufferedUntil).ToArray();
             if (lines.Length == 0 || _windows.TryGetValue(next, out var old) &&
                 (ReferenceEquals(lines, old.Source) || lines.SequenceEqual(old.Source))) continue;
             if (next > current + CaptionPrefetch.PausedAhead && Environment.TickCount64 < _backgroundAfter) return;
@@ -116,7 +120,12 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
                 }
             }
 
-            var cues = lines.Select(l => new SubtitleCue((int)(l.Start * 1000), (int)(l.End * 1000), l.Text)).ToArray();
+            // A partial window can grow each time the player buffers more audio.
+            // Keep its existing translations and only submit the appended lines.
+            int skip = 0;
+            if (index >= 0 && _windows.TryGetValue(index, out var existing) && existing.Source.Length < lines.Length &&
+                lines.AsSpan(0, existing.Source.Length).SequenceEqual(existing.Source)) skip = existing.Source.Length;
+            var cues = lines.Skip(skip).Select(l => new SubtitleCue((int)(l.Start * 1000), (int)(l.End * 1000), l.Text)).ToArray();
             int Position() => index < 0 ? 0 : Volatile.Read(ref _positionMs);
             await _session.TranslateAsync(cues, Position, Publish, token,
                 TimeSpan.FromSeconds(index < 0 ? 4 : CaptionCache.WindowSeconds));
@@ -124,12 +133,13 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
             async Task Publish(string[] text, int done, bool partial)
             {
                 token.ThrowIfCancellationRequested();
+                if (skip > 0) text = [.. _windows[index].Translations, .. text];
                 if (partial)
                 {
                     // The translator reuses its output array. A partial snapshot must
                     // never count as a completed window after a seek or cancellation.
                     _partial = new(lines, [.. text]);
-                    status($"正在翻译识别字幕 · {done} / {lines.Length} 句", false);
+                    status($"正在翻译识别字幕 · {done + skip} / {lines.Length} 句", false);
                     return;
                 }
                 if (cache != null)
@@ -154,8 +164,8 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
                     return;
                 }
                 _windows[index] = new(lines, text);
-                if (_windows.Count > CaptionPrefetch.Capacity)
-                    _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - index)));
+                while (_windows.Count > _capacity)
+                    _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - _current)));
                 status(Format.Join(cached ? "已使用本地译文" : "已翻译", Format.Time(lines[^1].End)), false);
             }
         }
