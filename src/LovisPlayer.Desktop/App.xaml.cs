@@ -24,18 +24,19 @@ public partial class App : Application
         {
             // Resolve relative paths in this process before crossing the instance boundary.
             var files = OpenRequest.CommandLine(e.Args);
-            _instance = await DesktopInstance.OpenAsync(files, Forward);
+            _instance = await DesktopInstance.OpenAsync(files, Forward, instanceId: "FnTV-PR1");
             if (_instance == null)
             {
                 Shutdown(0);
                 return;
             }
 
-            _services = new PlayerServices();
+            _services = new PlayerServices(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LovisPlayer-FnTV-PR1"));
             DispatcherUnhandledException += (_, args) => LogFault(args.Exception);
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
             TaskScheduler.UnobservedTaskException += OnUnobservedTask;
-            _shell = new MainWindow(_services);
+            _shell = new MainWindow(_services) { Title = "LovisPlayer · 飞牛影视测试版 1 (PR #1)" };
             MainWindow = _shell;
             ShutdownMode = ShutdownMode.OnMainWindowClose;
             _shell.Show();
