@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace LovisPlayer.Core;
 
-internal sealed record FnTvTracks(string Video, string Audio, string Subtitle);
+internal sealed record FnTvTracks(string Video, string Audio, string Subtitle, bool IsEpisode);
 
 public sealed class FnTvClient
 {
@@ -327,7 +327,7 @@ public sealed class FnTvClient
         });
         return new(item.Id, new() { Id = media }, Guid.NewGuid().ToString("N"), stream, [], false)
         {
-            FnTracks = new(Text(info, "video_guid") ?? "", Text(info, "audio_guid") ?? "", Text(info, "subtitle_guid") ?? "")
+            FnTracks = new(Text(info, "video_guid") ?? "", Text(info, "audio_guid") ?? "", Text(info, "subtitle_guid") ?? "", item.IsEpisode)
         };
     }
 
@@ -337,11 +337,15 @@ public sealed class FnTvClient
             !double.IsFinite(state.Duration) || state.Duration <= 0) return;
         // FnTV stores whole seconds. A startup sample must not erase an existing resume point.
         if (state.Position < 1 && !(kind == "Stop" && state.ConfirmedRewind && state.Position == 0)) return;
+        // FnTV removes an episode at zero and can surface an older sibling. Keep the
+        // smallest whole-second bookmark only for an explicitly confirmed rewind.
+        int seconds = tracks.IsEpisode && state.Position == 0 && state.Duration > 1
+            ? 1 : (int)Math.Min(state.Position, state.Duration);
         var result = await CallAsync("play/record", ct, new
         {
             item_guid = ticket.ItemId, media_guid = ticket.Source.Id, video_guid = tracks.Video,
             audio_guid = tracks.Audio, subtitle_guid = tracks.Subtitle, resolution = "原画", bitrate = 0,
-            ts = (int)Math.Min(state.Position, state.Duration), duration = (int)state.Duration
+            ts = seconds, duration = (int)state.Duration
         }).ConfigureAwait(false);
         if (result.ValueKind == JsonValueKind.False) throw new ServiceException("飞牛影视未保存播放进度。");
     }

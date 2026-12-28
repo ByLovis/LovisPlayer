@@ -9,7 +9,8 @@ public partial class MainWindow
     {
         var owner = Page;
         var seasonsTask = SoftPageAsync(client.SeasonsAsync(series, ct));
-        var nextTask = SoftPageAsync(client.NextUpAsync(series, ct));
+        bool serverResume = client.Server.IsFnTv && Options.ReportProgress;
+        var nextTask = SoftPageAsync(serverResume ? client.ResumeAsync(ct) : client.NextUpAsync(series, ct));
         var selected = requestedSeason ?? item.SeasonId;
         var known = !string.IsNullOrEmpty(selected) ? client.EpisodesAsync(series, selected, ct) : null;
         if (known != null) await Task.WhenAll(seasonsTask, nextTask, known);
@@ -18,7 +19,8 @@ public partial class MainWindow
 
         var seasons = (await seasonsTask).Items.Where(s => s is { Id.Length: > 0 } && (s.SeriesId == null || s.SeriesId == series))
             .DistinctBy(s => s.Id).ToList();
-        var next = (await nextTask).Items.FirstOrDefault(e => e?.SeriesId == series);
+        var next = (await nextTask).Items.FirstOrDefault(e => e?.SeriesId == series ||
+            (serverResume && e?.SeasonId != null && seasons.Any(s => s.Id == e.SeasonId)));
         if (known == null)
         {
             selected = item.IsEpisode && item.ParentIndexNumber.HasValue
@@ -94,7 +96,8 @@ public partial class MainWindow
                 // edit. NextUp predates a season reset and can point midway in.
                 var pinned = waiting ? episodes.FirstOrDefault(e => e.Id == playback.TargetId) : null;
                 var upcoming = playback.SeasonEdited ? null : next?.Id;
-                MediaItem? recent = null;
+                MediaItem? recent = serverResume && next != null
+                    ? episodes.FirstOrDefault(e => e.Id == next.Id) : null;
                 if (client.Server.IsFnTv && !Options.ReportProgress)
                 {
                     var byId = episodes.ToDictionary(e => e.Id);
