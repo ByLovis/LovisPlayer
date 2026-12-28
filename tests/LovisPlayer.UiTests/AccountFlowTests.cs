@@ -15,6 +15,7 @@ using LovisPlayer.Core;
 using LovisPlayer.Desktop;
 using LovisPlayer.Desktop.Controls;
 using LovisPlayer.Desktop.Services;
+using LovisPlayer.Playback;
 
 using static LovisPlayer.UiTests.OffscreenSheets;
 
@@ -145,6 +146,41 @@ internal static class AccountFlowTests
                 Check(empty.Sources.Count == 0 && empty.ActiveSourceId == null && services.Emby == null &&
                     server.Logouts.Last() == Second.Id && server.Authentications == 5 && !server.Invalid,
                     "Final account removal or request isolation failed.");
+
+                await DialogAsync(shell, Find(shell.Page, "连接飞牛影视"), "连接飞牛影视", form =>
+                {
+                    Fill(form, First, First.Password);
+                    Children<TextBox>(form.Body).Single(f => AutomationProperties.GetName(f) == "服务器地址")
+                        .Text = "http://192.168.1.2:80";
+                    Click(Find(form, "登录"));
+                    return Task.CompletedTask;
+                });
+                Check(services.Emby?.Server.IsFnTv == true, "FnTV login did not select the account.");
+            });
+            await WithWindowAsync(folder, server, async (shell, services) =>
+            {
+                var source = services.Settings.ActiveSource!;
+                Check(source.IsFnTv && source.Secret == First.Token && new Uri(source.Address).Port == 80,
+                    "FnTV session or port did not survive restart.");
+                var item = new PlayItem("Movie", "movie", source);
+                var paused = new PlaybackSnapshot { Loaded = true, Started = true, Paused = true, Seekable = true,
+                    Duration = 120, Position = 51, RestartCount = 1 };
+                await using (var brief = new MediaSession(services, item))
+                {
+                    await brief.PrepareAsync(default);
+                    brief.Tick(paused with { Position = .3 }, 1);
+                }
+                await using (var playback = new MediaSession(services, item))
+                {
+                    await playback.PrepareAsync(default);
+                    Check(playback.ResumeAt == 51, "Brief open reset the FnTV resume point.");
+                    playback.Tick(paused, 1);
+                    playback.TrackSeek(0, 1, manual: true);
+                    playback.Tick(paused with { Position = 0, RestartCount = 2 }, 2);
+                }
+                await using var reopened = new MediaSession(services, item);
+                await reopened.PrepareAsync(default);
+                Check(reopened.ResumeAt == 0 && !server.Invalid, "FnTV did not synchronize a confirmed rewind.");
             });
         }
         finally
@@ -152,6 +188,7 @@ internal static class AccountFlowTests
             profile.Delete(recursive: true);
         }
         Console.WriteLine("PASS  Offline Emby forms, correction, cancellation, token persistence, switching and removal.");
+        Console.WriteLine("PASS  FnTV LAN login, saved HTTP port, brief open and confirmed rewind.");
     }
 
     private static async Task WithWindowAsync(string folder, Server server, Func<MainWindow, PlayerServices, Task> test)
@@ -312,12 +349,35 @@ internal static class AccountFlowTests
         private readonly ConcurrentDictionary<string, string> _devices = new(), _tokens = new();
         internal int Authentications, Rejected;
         internal volatile bool Invalid;
+        private int _fnPosition = 51;
+
+        private async Task<HttpResponseMessage> FnTvAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path is not ("/v/api/v1/server/info" or "/v/api/v1/login"))
+                Check(request.Headers.GetValues("Authorization").Single() == First.Token, "Wrong FnTV token.");
+            if (path == "/v/api/v1/play/record")
+                _fnPosition = (await request.Content!.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("ts").GetInt32();
+            object data = path switch
+            {
+                "/v/api/v1/server/info" => new { guid = "nas" },
+                "/v/api/v1/login" => new { token = First.Token },
+                "/v/api/v1/mediadb/list" or "/v/api/v1/item/list" or "/v/api/v1/play/list" => Array.Empty<object>(),
+                "/v/api/v1/item/movie" => new { guid = "movie", type = "Movie", title = "Movie" },
+                "/v/api/v1/play/info" => new { media_guid = "file", ts = _fnPosition },
+                "/v/api/v1/play/record" => true,
+                _ => throw new InvalidOperationException("Unexpected FnTV request.")
+            };
+            return Json(new { code = 0, data });
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             try
             {
                 var uri = request.RequestUri!;
+                if (uri.GetLeftPart(UriPartial.Authority) == "http://192.168.1.2")
+                    return await FnTvAsync(request, ct);
                 Check(uri.AbsoluteUri.StartsWith(Origin, StringComparison.Ordinal) &&
                     !uri.Query.Contains("OnlyInPw", StringComparison.Ordinal), "Unexpected authentication target.");
                 string route = uri.AbsolutePath["/site/emby/".Length..];

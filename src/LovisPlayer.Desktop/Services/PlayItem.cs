@@ -514,7 +514,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         if (_lastState is not { } state) return;
         _lastState = null;
         if (finished && state.Duration > 0) state = state with { Position = state.Duration };
-        else if (_rewound && state.Position < 1) state = state with { Position = 0 };
+        else if (_rewound && state.Position < 1) state = state with { Position = 0, ConfirmedRewind = true };
         Save(state);
         if (_reporter != null)
         {

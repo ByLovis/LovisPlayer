@@ -57,7 +57,7 @@ internal static class SubtitleTranslationDialog
         dialog.Body.Children.Add(Sides(Labeled("目标语言", choices.Space(right: 12)), Labeled("字幕翻译并发数", concurrency)));
         dialog.Body.Children.Add(custom.Space(top: 8));
 
-        const string contextLabel = "附带 Emby 片名、季集号、简介和同剧译名";
+        const string contextLabel = "发送片名等背景信息给翻译服务";
         var context = Switch(current.IncludeContext, _ => { });
         AutomationProperties.SetName(context, contextLabel);
         dialog.Body.Children.Add(Sides(Txt(contextLabel, 14, "Body"), context).Space(top: 16));

@@ -26,7 +26,7 @@ public partial class MainWindow
         var fields = new[] { "DateCreated", "SortName", "ProductionYear", "CommunityRating", "DatePlayed", "Runtime" };
         var controls = Row();
         void Update(LibraryQuery updated) => Navigate(route with { Query = updated, PageIndex = 0 }, true);
-        if (!client.Server.IsFnTv && route.Kind == Section.Gallery && query.Filter != "IsResumable")
+        if (route.Kind == Section.Gallery && query.Filter != "IsResumable")
         {
             var genres = new ContentControl();
             var years = new ContentControl();
@@ -37,17 +37,21 @@ public partial class MainWindow
             controls.Children.Add(Choices(["全部状态", "未观看", "已看完", "已收藏"],
                 Math.Max(0, Array.IndexOf(filters, query.Filter)), index => Update(query with { Filter = filters[index] }), 116).Space(right: 8));
         }
-        if (!client.Server.IsFnTv) controls.Children.Add(Choices(["入库时间", "标题", "上映年份", "评分", "最近播放", "片长"],
-            Math.Max(0, Array.IndexOf(fields, query.Sort)), index => Update(query with { Sort = fields[index], Ascending = index == 1 }), 116));
-        controls.Children.Add(Symbol(query.Ascending ? "\uE74A" : "\uE74B", query.Ascending ? "升序" : "降序",
-            () => Update(query with { Ascending = !query.Ascending }), standalone: true).Space(left: 8));
+        if (!client.Server.IsFnTv)
+            controls.Children.Add(Choices(["入库时间", "标题", "上映年份", "评分", "最近播放", "片长"],
+                Math.Max(0, Array.IndexOf(fields, query.Sort)), index => Update(query with { Sort = fields[index], Ascending = index == 1 }), 116));
+        if (!client.Server.IsFnTv || query.Filter != "IsResumable")
+            controls.Children.Add(Symbol(query.Ascending ? "\uE74A" : "\uE74B", query.Ascending ? "升序" : "降序",
+                () => Update(query with { Ascending = !query.Ascending }), standalone: true).Space(left: 8));
 
         string header = route.Kind == Section.Search ? $"“{route.Keyword}”" : route.Title;
         Page.Children.Add(PageHeading(header, $"{page.TotalRecordCount:N0} 项", controls));
         if (page.Items.Count == 0)
         {
             if (route.PageIndex > 0) Navigate(route with { PageIndex = 0 }, true);
-            else if (route.Kind == Section.Favorites) Empty("还没有收藏", "在影片详情中点击爱心，即可在这里找到它。", "回到首页", () => Navigate(Route.Home), Glyph.Heart);
+            else if (route.Kind == Section.Favorites) Empty("还没有收藏",
+                client.Server.IsFnTv ? "在飞牛影视中收藏影片后，刷新此页即可查看。" : "在影片详情中点击爱心，即可在这里找到它。",
+                "回到首页", () => Navigate(Route.Home), Glyph.Heart);
             else if (query.Genre != null || query.Year != null || query.Filter is "IsPlayed" or "IsUnplayed" or "IsFavorite")
                 Empty("没有符合条件的影片", "可以放宽类型、年份或观看状态。", "清除筛选",
                     () => Update(query with { Genre = null, GenreId = null, Year = null, Filter = null }), Glyph.Search);

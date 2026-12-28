@@ -25,14 +25,15 @@ public sealed class FnTvClient
     private static Uri Address(string address)
     {
         address = address.Trim();
-        if (!address.Contains("://")) address = "http://" + address;
+        // Only the bare IP shorthand implies port 8005. A saved HTTP URI loses an explicit :80.
+        if (!address.Contains("://"))
+            address = "http://" + (address.Contains(':') ? address : address.TrimEnd('/') + ":8005");
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || !Endpoints.IsWeb(uri) ||
-            uri.UserInfo != "" || uri.PathAndQuery != "/" || uri.Fragment != "" ||
+            uri.Port <= 0 || uri.UserInfo != "" || uri.PathAndQuery != "/" || uri.Fragment != "" ||
             !IPAddress.TryParse(uri.Host, out var ip) ||
             ip.GetAddressBytes() is not ([10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _]))
             throw new ArgumentException("请输入局域网 IPv4 地址，例如 http://192.168.1.20:8005。");
-        return uri.Scheme == "http" && uri.IsDefaultPort && !address.TrimEnd('/').EndsWith(":80")
-            ? new UriBuilder(uri) { Port = 8005 }.Uri : uri;
+        return uri;
     }
 
     public static async Task<LibrarySource> LoginAsync(HttpClient http, string address, string user,
@@ -90,11 +91,15 @@ public sealed class FnTvClient
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         ServiceException.Check(response);
         await response.Content.LoadIntoBufferAsync(16 * 1024 * 1024, ct).ConfigureAwait(false);
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false));
-        var root = doc.RootElement;
-        if (Text(root, "code") != "0" || !root.TryGetProperty("data", out var data))
-            throw new ServiceException(anonymous ? "飞牛影视连接失败，请检查地址、账号密码和版本。" : "飞牛影视请求失败，请检查权限或重新登录。");
-        return data.Clone();
+        try
+        {
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false));
+            var root = doc.RootElement;
+            if (Text(root, "code") != "0" || !root.TryGetProperty("data", out var data))
+                throw new ServiceException(anonymous ? "飞牛影视连接失败，请检查地址、账号密码和版本。" : "飞牛影视请求失败，请检查权限或重新登录。");
+            return data.Clone();
+        }
+        catch (JsonException) { throw new ServiceException("飞牛影视返回了无效的响应。"); }
     }
 
     private static string? Text(JsonElement obj, string key) =>
@@ -109,6 +114,7 @@ public sealed class FnTvClient
 
     private static MediaItem Map(JsonElement row, string? series = null)
     {
+        if (row.ValueKind != JsonValueKind.Object) throw new ServiceException("飞牛影视返回了无效的媒体信息。");
         string type = Text(row, "type") switch { "TV" => "Series", null => "CollectionFolder", var t => t };
         bool episode = type == "Episode";
         string? poster = Text(row, "poster");
@@ -170,7 +176,8 @@ public sealed class FnTvClient
     internal async Task<ItemPage> ListAsync(string path, CancellationToken ct, object? body = null, string? series = null)
     {
         var data = await CallAsync(path, ct, body).ConfigureAwait(false);
-        var rows = data.ValueKind == JsonValueKind.Array ? data : data.GetProperty("list");
+        var rows = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("list", out var list) ? list : data;
+        if (rows.ValueKind != JsonValueKind.Array) throw new ServiceException("飞牛影视返回了无效的媒体列表。");
         var items = rows.EnumerateArray().Select(row => Map(row, series)).ToList();
         return new() { Items = items, TotalRecordCount = Number(data, "total") ?? items.Count };
     }
@@ -263,7 +270,9 @@ public sealed class FnTvClient
     internal async Task ReportAsync(PlaybackTicket ticket, ProgressState state, string kind, CancellationToken ct)
     {
         if (kind == "Start" || ticket.FnTracks is not { } tracks || !double.IsFinite(state.Position) ||
-            !double.IsFinite(state.Duration) || state.Duration <= 0 || state.Position <= 0) return;
+            !double.IsFinite(state.Duration) || state.Duration <= 0) return;
+        // FnTV stores whole seconds. A startup sample must not erase an existing resume point.
+        if (state.Position < 1 && !(kind == "Stop" && state.ConfirmedRewind && state.Position == 0)) return;
         var result = await CallAsync("play/record", ct, new
         {
             item_guid = ticket.ItemId, media_guid = ticket.Source.Id, video_guid = tracks.Video,

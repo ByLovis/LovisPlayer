@@ -15,7 +15,10 @@ public sealed record PlaybackTicket(string ItemId, MediaSource Source, string Se
     public ExternalAudio? Audio { get; init; }
 }
 public sealed record ProgressState(double Position, double Duration, bool Paused, bool Muted, double Volume, double Speed,
-    int? AudioIndex = null, int? SubtitleIndex = null, bool CanSeek = true);
+    int? AudioIndex = null, int? SubtitleIndex = null, bool CanSeek = true)
+{
+    public bool ConfirmedRewind { get; init; }
+}
 
 public sealed partial class EmbyClient
 {
@@ -157,7 +160,7 @@ public sealed partial class EmbyClient
     // Ask Emby to extract just this stream. Never download the whole video again for translation.
     public WebMedia SubtitleStream(PlaybackTicket ticket, int index)
     {
-        if (index < 0 || ticket.Transcoding || string.IsNullOrWhiteSpace(ticket.Source.Id))
+        if (_fn != null || index < 0 || ticket.Transcoding || string.IsNullOrWhiteSpace(ticket.Source.Id))
             throw new InvalidDataException("此版本无法单独提取字幕，请选择外挂文字字幕。");
         var track = ticket.Source.MediaStreams?.FirstOrDefault(t => t is { Type: "Subtitle" } && t.Index == index);
         if (track is { DeliveryMethod: "External", DeliveryUrl.Length: > 0 }) return PlaybackMedia(Resolve(track.DeliveryUrl));
