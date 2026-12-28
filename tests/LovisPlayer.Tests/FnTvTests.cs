@@ -43,6 +43,9 @@ internal static class FnTvTests
         var client = new EmbyClient(http, Reload(source), "device", true);
         Check((await client.ViewsAsync()).Single().Id == "lib");
         Check((await client.ItemsAsync(new(Parent: "lib"))).Items.Single().IsSeries);
+        await client.ItemsAsync(new(Parent: "lib", Types: "Movie,Series,Video,BoxSet", Start: 48));
+        await client.ItemsAsync(new(Parent: "movies", Types: "Movie,BoxSet"));
+        await client.ItemsAsync(new(Parent: "series", Types: "Series"));
         Check((await client.ItemsAsync(new(Search: "absent"))).TotalRecordCount == 0);
         Check((await client.ItemsAsync(new(Search: "SHOW"))).TotalRecordCount == 1);
         Check((await client.ItemsAsync(new(Filter: "IsUnplayed"))).TotalRecordCount == 1);
@@ -122,6 +125,17 @@ internal static class FnTvTests
             Check(request.Headers.GetValues("Authx").Single().Contains("&sign="));
             var body = request.Content == null ? default : await request.Content.ReadFromJsonAsync<JsonElement>(ct);
             var ep = new { guid = "ep", type = "Episode", parent_guid = "season", grand_guid = "show", ts = Position };
+            if (path == "item/list" && body.TryGetProperty("ancestor_guid", out var parent))
+            {
+                var types = body.GetProperty("tags").GetProperty("type").EnumerateArray().Select(t => t.GetString());
+                string[] expected = parent.GetString() switch
+                {
+                    "movies" => ["Movie"],
+                    "series" => ["TV"],
+                    _ => ["Movie", "TV", "Directory", "Video"]
+                };
+                Check(types.SequenceEqual(expected));
+            }
             if (path == "play/record")
             {
                 Check(body.GetProperty("media_guid").GetString() == "file" && body.GetProperty("duration").GetInt32() == 120);

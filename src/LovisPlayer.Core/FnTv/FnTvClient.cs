@@ -129,7 +129,7 @@ public sealed class FnTvClient
         return new()
         {
             Id = Required(row, "guid"), Type = type, Name = Text(row, "title") ?? Text(row, "name") ?? "",
-            IsFolder = type is "Series" or "Season" or "CollectionFolder",
+            IsFolder = type is "Series" or "Season" or "CollectionFolder" or "Directory",
             CollectionType = Text(row, "category") switch { "TV" => "tvshows", "Movie" => "movies", _ => null },
             SeriesId = episode ? series ?? Text(row, "grand_guid") : type == "Season" ? Text(row, "parent_guid") : null,
             SeasonId = episode ? Text(row, "parent_guid") : null, SeriesName = Text(row, "tv_title"),
@@ -244,8 +244,16 @@ public sealed class FnTvClient
             ["exclude_grouped_video"] = 1
         };
         if (!string.IsNullOrEmpty(query.Parent)) body["ancestor_guid"] = query.Parent;
-        if (query.Types is "Movie" or "Series")
-            body["tags"] = new { type = new[] { query.Types == "Series" ? "TV" : "Movie" } };
+        // Without a type filter FnTV counts seasons and individual episodes as library entries.
+        // Filter on the server so totals and page boundaries match the poster wall.
+        string[] types = query.Types switch
+        {
+            "Movie" or "Movie,BoxSet" => ["Movie"],
+            "Series" => ["TV"],
+            _ when !string.IsNullOrEmpty(query.Parent) && query.Recursive => ["Movie", "TV", "Directory", "Video"],
+            _ => []
+        };
+        if (types.Length > 0) body["tags"] = new { type = types };
         return ListAsync("item/list", ct, body);
     }
 
