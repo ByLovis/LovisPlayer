@@ -8,7 +8,7 @@ Windows 安装程序由 [Inno Setup](https://jrsoftware.org/inno-setup) 生成�
 
 随包的 `libmpv-2.dll` 取自 shinchiro 的 [20261204 版](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261204)。[原始开发包](https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z)与[构建脚本使用的镜像](https://github.com/getmydia/media_kit_hdr/releases/download/libmpv-source-20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z)哈希相同。LovisPlayer 未修改 DLL。
 
-- [下载内核源码、补丁和构建脚本](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.8/libmpv-source-20261204.tar.xz)，由 [getmydia/media_kit_hdr](https://github.com/getmydia/media_kit_hdr/releases/tag/libmpv-source-20261204) 汇集。解压后先读 `README`，按说明运行 `prepare.sh`，再参照 `recipe/README.md` 构建。保留归档中的依赖版本，跳过 `ninja update`。
+- [下载内核源码、补丁和构建脚本](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.9/libmpv-source-20261204.tar.xz)，由 [getmydia/media_kit_hdr](https://github.com/getmydia/media_kit_hdr/releases/tag/libmpv-source-20261204) 汇集。解压后先读 `README`，按说明运行 `prepare.sh`，再参照 `recipe/README.md` 构建。保留归档中的依赖版本，跳过 `ninja update`。
 - [依赖版本表](licenses/libmpv-REVISIONS.txt)来自归档中的 `REVISIONS.tsv`。87 项中，63 项见构建日志，7 项由构建脚本指定，16 项根据分支记录推定，curl 根据二进制版本信息和构建时间推定。未独立重编内核或验证逐字节复现。
 - [版权与许可汇编](licenses/libmpv-NOTICES.txt)收录归档中的组件和随附依赖声明，包含构建工具和其他平台的源文件。具体编译选项见[上游构建任务](https://github.com/shinchiro/mpv-winbuild-cmake/actions/runs/47232390722)和[对应构建脚本](https://github.com/shinchiro/mpv-winbuild-cmake/tree/75033c1e5b207aee88d0c44a5839331ba64dfb5d/packages)。
 

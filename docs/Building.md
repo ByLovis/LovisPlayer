@@ -8,7 +8,7 @@
 .\tools\Build.ps1 -PinnedSdk -Test -Publish
 ```
 
-0.5.9 开发版首次还原会下载 Whisper.net 及其 Windows x64 CPU、Vulkan 运行库。语音识别模型独立于程序包，用户在「字幕 → 实时字幕」里按需下载或导入。编译和默认回归无需模型、翻译服务密钥或 PikPak 账号。
+首次还原会下载 Whisper.net 及其 Windows x64 CPU、Vulkan 运行库。语音识别模型独立于程序包，用户在「字幕 → 实时字幕」里按需下载或导入。编译和默认回归无需模型、翻译服务密钥或 PikPak 账号。
 
 默认构建 Release。程序目录、免安装 ZIP 和对应的 SHA-256 文件在 `dist`。只想编译时去掉 `-Test -Publish`。
 
@@ -37,6 +37,9 @@ $ui = "tests\LovisPlayer.UiTests\bin\Release\net10.0-windows\LovisPlayer.UiTests
 & $deps.Dotnet $core --caption-audio
 & $deps.Dotnet $ui --translation
 & $deps.Dotnet $ui --caption-checks
+& $deps.Dotnet $ui --speech-settings
+& $deps.Dotnet $ui --cache-settings
+& $deps.Dotnet $ui --source-threads
 & $deps.Dotnet $ui --pikpak
 ```
 

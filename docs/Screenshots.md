@@ -20,6 +20,18 @@
 
 [播放面板](images/video-drawer.png) · [双字幕](images/subtitle-drawer.png) · [延迟跳过](images/delayed-credits.png) · [HDR 测试片](images/video-chart.png)
 
+## 双语字幕
+
+![翻译后的字幕和字幕面板](images/ai-translation-player.png)
+
+[全屏双语效果](images/ai-subtitles.png) · [翻译服务设置](images/ai-translation-settings.png) · [字幕与语音识别指南](Guide.md#实时字幕)
+
+字幕示例使用模拟翻译服务，由播放器实际渲染。
+
+## PikPak
+
+![PikPak 目录中的视频、外挂字幕和图片](images/pikpak-folder.png)
+
 ## 设置
 
 ![音轨和字幕偏好](images/settings-tracks.png)
