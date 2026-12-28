@@ -94,7 +94,14 @@ public partial class MainWindow
                 // edit. NextUp predates a season reset and can point midway in.
                 var pinned = waiting ? episodes.FirstOrDefault(e => e.Id == playback.TargetId) : null;
                 var upcoming = playback.SeasonEdited ? null : next?.Id;
-                MediaItem? start = item.IsEpisode ? item : pinned ?? episodes.FirstOrDefault(e => playback.Resume(e) > 0) ??
+                MediaItem? recent = null;
+                if (client.Server.IsFnTv && !Options.ReportProgress)
+                {
+                    var byId = episodes.ToDictionary(e => e.Id);
+                    recent = Options.History.Where(h => h.SourceId == client.Server.Key && h.Resume > 0)
+                        .Select(h => byId.GetValueOrDefault(h.ItemId)).FirstOrDefault(e => e != null);
+                }
+                MediaItem? start = item.IsEpisode ? item : pinned ?? recent ?? episodes.FirstOrDefault(e => playback.Resume(e) > 0) ??
                     episodes.FirstOrDefault(e => e.Id == upcoming && !playback.Played(e)) ??
                     episodes.FirstOrDefault(e => !playback.Played(e)) ?? episodes.FirstOrDefault();
                 header.SetTarget(start, episodes);

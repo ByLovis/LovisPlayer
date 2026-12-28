@@ -14,12 +14,17 @@ public sealed class FnTvClient
     private readonly Uri _root;
     private readonly Func<CancellationToken, Task> _verify;
 
-    internal FnTvClient(HttpClient http, LibrarySource source, Func<CancellationToken, Task> verify)
+    // Null selects server progress. An empty snapshot means this device has no history.
+    private readonly Func<HistoryEntry[]?>? _history;
+
+    internal FnTvClient(HttpClient http, LibrarySource source, Func<CancellationToken, Task> verify,
+        Func<HistoryEntry[]?>? history = null)
     {
         _http = http;
         _source = source;
         _root = Address(source.Address);
         _verify = verify;
+        _history = history;
     }
 
     private static Uri Address(string address)
@@ -154,6 +159,29 @@ public sealed class FnTvClient
         return Request("sys/img/" + string.Join("/", parts.Select(Uri.EscapeDataString)) + $"?w={Math.Clamp(art.Size, 64, 3840)}");
     }
 
+    private void ApplyLocal(MediaItem item, HistoryEntry[] history)
+    {
+        var entry = history.FirstOrDefault(h => h.SourceId == _source.Key && h.ItemId == item.Id);
+        var progress = item.UserData ??= new();
+        progress.Played = entry?.Completed == true;
+        progress.PlaybackPositionTicks = TimeSpan.FromSeconds(entry?.Resume ?? 0).Ticks;
+    }
+
+    internal Task<ItemPage> ResumeAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (_history?.Invoke() is not { } history) return ListAsync("play/list", ct);
+        var items = history.Where(h => h.SourceId == _source.Key && h.Resume > 0)
+            .Select(h => new MediaItem
+            {
+                Id = h.ItemId, Name = h.Title, Type = h.EmbyType ?? "Video",
+                RunTimeTicks = TimeSpan.FromSeconds(h.Duration).Ticks,
+                ImageTags = string.IsNullOrEmpty(h.PosterTag) ? null : new() { ["Primary"] = h.PosterTag },
+                UserData = new() { PlaybackPositionTicks = TimeSpan.FromSeconds(h.Resume).Ticks }
+            }).ToList();
+        return Task.FromResult(new ItemPage { Items = items, TotalRecordCount = items.Count });
+    }
+
     internal async Task<MediaItem> ItemAsync(string id, CancellationToken ct)
     {
         var row = await CallAsync("item/" + Uri.EscapeDataString(id), ct).ConfigureAwait(false);
@@ -164,7 +192,8 @@ public sealed class FnTvClient
             series = Text(parent, "parent_guid");
         }
         var item = Map(row, series);
-        if (item.IsVideo)
+        if (_history?.Invoke() is { } history) ApplyLocal(item, history);
+        else if (item.IsVideo)
         {
             var info = await PlayInfoAsync(id, ct).ConfigureAwait(false);
             if (Number(info, "ts") is int seconds)
@@ -179,6 +208,8 @@ public sealed class FnTvClient
         var rows = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("list", out var list) ? list : data;
         if (rows.ValueKind != JsonValueKind.Array) throw new ServiceException("飞牛影视返回了无效的媒体列表。");
         var items = rows.EnumerateArray().Select(row => Map(row, series)).ToList();
+        if (_history?.Invoke() is { } history)
+            foreach (var item in items) ApplyLocal(item, history);
         return new() { Items = items, TotalRecordCount = Number(data, "total") ?? items.Count };
     }
 
@@ -197,7 +228,7 @@ public sealed class FnTvClient
     {
         if (query.Filter == "IsResumable")
         {
-            var resume = await ListAsync("play/list", ct).ConfigureAwait(false);
+            var resume = await ResumeAsync(ct).ConfigureAwait(false);
             return Slice(resume.Items, query);
         }
         if (string.IsNullOrWhiteSpace(query.Search) && query.Filter == null)

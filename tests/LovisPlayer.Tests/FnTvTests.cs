@@ -53,6 +53,22 @@ internal static class FnTvTests
         Check((await client.ItemsAsync(new(Filter: "IsFavorite"))).TotalRecordCount == 1);
         Check((await client.EpisodesAsync("show", null)).Items.Single().SeriesId == "show");
         Check((await client.ResumeAsync()).Items.Single().Resume == 51);
+        HistoryEntry[]? local =
+        [
+            new() { SourceId = "other", ItemId = "ep", Seconds = 42, Duration = 120 },
+            new() { SourceId = source.Key, ItemId = "ep", Seconds = 102.17, Duration = 120, EmbyType = "Episode" },
+            new() { SourceId = source.Key, ItemId = "finished", Seconds = 119, Duration = 120 },
+            new() { SourceId = source.Key, ItemId = "reset", Seconds = 0, Duration = 120 }
+        ];
+        var offline = new EmbyClient(http, source, "device", localFnTvHistory: () => local);
+        Check((await offline.ResumeAsync()).Items.Single().Resume == 102.17);
+        Check((await offline.ItemsAsync(new(Filter: "IsResumable"))).TotalRecordCount == 1);
+        Check((await offline.ItemAsync("ep")).Resume == 102.17);
+        Check((await offline.EpisodesAsync("show", "season")).Items.Single().Resume == 102.17);
+        local = [];
+        Check((await offline.ResumeAsync()).Items.Count == 0 && (await offline.ItemAsync("ep")).Resume == 0);
+        local = null;
+        Check((await offline.ResumeAsync()).Items.Single().Resume == 51 && (await offline.ItemAsync("ep")).Resume == 51);
         var item = await client.ItemAsync("ep");
         Check(item.Resume == 51 && item.SeasonId == "season");
         var ticket = await client.PrepareAsync(item);

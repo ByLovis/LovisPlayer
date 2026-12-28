@@ -281,7 +281,7 @@ public partial class MainWindow
             ? Format.Join(item.IsEpisode ? null : item.Year, $"剩余 {Format.Duration(item.Seconds - item.Resume)}")
             : wide && item.IsEpisode ? item.Name == item.Title ? Format.Join(item.EpisodeNumber, Format.Duration(item.Seconds)) : item.Name
             : item.Brief;
-        string badge = wide && item.IsEpisode ? item.EpisodeNumber :
+        string badge = wide && item.IsEpisode && item.IndexNumber.HasValue ? item.EpisodeNumber :
             string.Join(" ", new[] { item.Video?.Resolution, item.Video?.Hdr }.Where(s => !string.IsNullOrEmpty(s)));
         return new(item.Title, subtitle, art, () => OpenMedia(item),
             item.IsSeries ? Glyph.Series : Glyph.Video, badge, wide ? "" : item.Rating, item.Percent, item.UserData?.Played == true,

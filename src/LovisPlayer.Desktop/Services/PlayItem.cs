@@ -192,7 +192,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             var recent = app.PendingResume(_client, Item.Path);
             Media = await _client.ItemAsync(Item.Path, ct);
             Item = Item with { Media = Media, Title = Media.FullTitle };
-            ResumeAt = app.Settings.ReportProgress ? Media.Resume : history?.Resume ?? Media.Resume;
+            ResumeAt = app.Settings.ReportProgress ? Media.Resume :
+                history?.Resume ?? (server.IsFnTv ? 0 : Media.Resume);
             if (history?.Interrupted == true && history.Resume > 0 && Media.Resume == 0 && Media.UserData?.Played != true)
                 ResumeAt = history.Resume;
             if (recent.HasValue && app.Settings.ReportProgress) ResumeAt = recent.Value;

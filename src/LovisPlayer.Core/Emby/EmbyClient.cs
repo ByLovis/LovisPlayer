@@ -50,7 +50,8 @@ public sealed partial class EmbyClient
     private readonly SemaphoreSlim _identity = new(1, 1);
     private long _verifiedUntil;
 
-    public EmbyClient(HttpClient http, LibrarySource server, string deviceId, bool verifySavedSession = false)
+    public EmbyClient(HttpClient http, LibrarySource server, string deviceId, bool verifySavedSession = false,
+        Func<HistoryEntry[]?>? localFnTvHistory = null)
     {
         _http = http;
         _deviceId = server.DeviceId ?? deviceId;
@@ -60,7 +61,7 @@ public sealed partial class EmbyClient
         if (server.Kind != SourceKind.Emby || !Endpoints.IsWeb(_root) || _root.UserInfo != "" ||
             server.UserId.Length == 0 || server.Secret.Length == 0)
             throw new ArgumentException("需要有效的 Emby 登录信息。");
-        if (server.IsFnTv) _fn = new(http, server, EnsureVerifiedAsync);
+        if (server.IsFnTv) _fn = new(http, server, EnsureVerifiedAsync, localFnTvHistory);
         _user = $"Users/{E(server.UserId)}";
     }
 
@@ -153,7 +154,7 @@ public sealed partial class EmbyClient
     }
 
     public Task<ItemPage> ResumeAsync(CancellationToken ct = default) =>
-        _fn != null ? _fn.ListAsync("play/list", ct) : GetAsync<ItemPage>(
+        _fn != null ? _fn.ResumeAsync(ct) : GetAsync<ItemPage>(
         $"{_user}/Items/Resume?Recursive=true&MediaTypes=Video&Limit=16&Fields={ListFields}&ImageTypeLimit=1", ct);
 
     public Task<ItemPage> NextUpAsync(string? seriesId, CancellationToken ct = default) =>
