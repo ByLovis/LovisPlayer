@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0e10">
+  <meta name="description" content="播放本地视频，连接 Emby 媒体库、WebDAV 和 Windows 共享目录。支持 HDR、双字幕、弹幕与断点续播。">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>LovisPlayer · Windows 播放器与 Emby 客户端</title>
+  <link rel="canonical" href="https://bylovis.github.io/LovisPlayer/">
+  <meta property="og:title" content="LovisPlayer · Windows 播放器与 Emby 客户端">
+  <meta property="og:description" content="播放本地视频，连接 Emby 媒体库、WebDAV 和 Windows 共享目录。支持 HDR、双字幕、弹幕与断点续播。">
+  <meta property="og:image" content="https://bylovis.github.io/LovisPlayer/assets/library.png">
+  <link rel="icon" href="assets/lovisplayer.png" type="image/png">
+  <link rel="apple-touch-icon" href="assets/lovisplayer.png">
+  <link rel="preload" href="assets/horizon.png" as="image">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="home">
+<a class="jump" href="#main">跳至正文</a>
+<header>
+  <div class="wrap head">
+    <a class="brand" href="./"><img src="assets/lovisplayer.png" width="37" height="37" alt="">LovisPlayer</a>
+    <nav aria-label="网站导航">
+      <a class="showcase-link" href="#preview">界面预览</a>
+      <a href="privacy.html">隐私政策</a>
+      <a href="terms.html">服务条款</a>
+      <a href="https://github.com/ByLovis/LovisPlayer" class="git" aria-label="GitHub 项目主页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 22v-3c-4 1-4-2-6-2m12 5v-3.8a3.4 3.4 0 0 0-.9-2.5c3-.4 6-1.5 6-6.5a5 5 0 0 0-1.4-3.5 4.7 4.7 0 0 0-.1-3.6s-1-.3-3.6 1.4a12 12 0 0 0-6 0C6.4 1.8 5.4 2.1 5.4 2.1a4.7 4.7 0 0 0-.1 3.6 5 5 0 0 0-1.4 3.5c0 5 3.1 6.1 6 6.5a3.4 3.4 0 0 0-.9 2.5V22"/></svg><span>GitHub</span></a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="hero" aria-labelledby="intro">
+    <div class="wrap">
+      <h1 id="intro" lang="en">LovisPlayer</h1>
+      <p>Windows 上的开源播放器与 Emby 客户端</p>
+      <div class="actions">
+        <a class="primary" href="https://github.com/ByLovis/LovisPlayer/releases/latest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>下载 Windows 版</a>
+        <a class="guide" href="https://github.com/ByLovis/LovisPlayer/blob/main/docs/Guide.md">使用指南<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5.5 5H15v9.5"/></svg></a>
+      </div>
+      <p class="platform">Windows x64<span>·</span>安装版和免安装版均可用</p>
+    </div>
+  </section>
+
+  <section class="wrap highlights" aria-label="播放器功能">
+    <div><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM10 9l5 3-5 3Z"/></svg>本地播放</h3><p>拖入视频即可播放，无需登录。支持硬件解码、HDR 输出和 HDR 转 SDR。</p></div>
+    <div><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20V4h4v16ZM11 4v16M15 5l4-1 3 15-4 1Z"/></svg>个人媒体库</h3><p>连接 Emby、WebDAV、OpenList 或 Windows 共享目录，继续观看上次的影片。</p></div>
+    <div><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3ZM6 11h4m4 0h4M6 15h12"/></svg>双字幕与弹幕</h3><p>同时显示两条字幕，分别调整位置。可按需接入弹幕服务，调整时间与显示区域。</p></div>
+  </section>
+
+  <section class="wrap preview" id="preview" aria-labelledby="preview-title">
+    <h2 id="preview-title">界面预览</h2>
+    <input id="lib" type="radio" name="view" checked><label for="lib">媒体库</label>
+    <input id="eps" type="radio" name="view"><label for="eps">剧集选集</label>
+    <input id="vid" type="radio" name="view"><label for="vid">播放控制</label>
+    <figure class="shot library">
+      <a class="screenshot" href="assets/library.png" aria-label="查看原尺寸截图，LovisPlayer 媒体库首页，展示影片推荐和继续观看列表">
+        <img src="assets/library.png" width="1290" height="838" alt="LovisPlayer 媒体库首页，展示影片推荐和继续观看列表" loading="lazy" decoding="async">
+      </a>
+      <figcaption>从首页继续观看，或浏览最近入库的电影和剧集。</figcaption>
+    </figure>
+    <figure class="shot episode">
+      <a class="screenshot" href="assets/episode.png" aria-label="查看原尺寸截图，LovisPlayer 选集页面，展示视频版本、音轨、字幕和分集缩略图">
+        <img src="assets/episode.png" width="1290" height="838" alt="LovisPlayer 选集页面，展示视频版本、音轨、字幕和分集缩略图" loading="lazy" decoding="async">
+      </a>
+      <figcaption>按季选择剧集，播放前可以切换版本、音轨和字幕。</figcaption>
+    </figure>
+    <figure class="shot video-glass">
+      <a class="screenshot" href="assets/video-glass.png" aria-label="查看原尺寸截图，LovisPlayer 视频窗口与底部播放控制栏">
+        <img src="assets/video-glass.png" width="1290" height="528" alt="LovisPlayer 视频窗口与底部播放控制栏" loading="lazy" decoding="async">
+      </a>
+      <figcaption>播放时移动鼠标，调出进度条、字幕和音轨选择。</figcaption>
+    </figure>
+  </section>
+</main>
+<footer>
+  <div class="wrap foot">
+    <span>LovisPlayer <span class="by">· ByLovis</span></span>
+    <nav aria-label="页脚导航">
+      <a href="privacy.html">隐私政策</a>
+      <a href="terms.html">服务条款</a>
+      <a href="https://github.com/ByLovis/LovisPlayer/issues">反馈问题<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5.5 5H15v9.5"/></svg></a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
