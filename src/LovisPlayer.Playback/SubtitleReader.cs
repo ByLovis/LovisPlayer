@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using LovisPlayer.Core;
 using Native = LovisPlayer.Playback.MpvNative;
 
@@ -14,15 +15,15 @@ public static class SubtitleReader
 
     /// <summary>Return cues intersecting [start, start + duration), in seconds, preserving media timestamps.</summary>
     public static Task<SubtitleCue[]> ReadWindowAsync(string path, int subtitleId, CancellationToken ct,
-        int? edition, double start, double duration)
+        int? edition, double start, double duration, int? ffmpegIndex = null)
     {
         if (!double.IsFinite(start) || start < 0) throw new ArgumentOutOfRangeException(nameof(start));
         if (!double.IsFinite(duration) || duration is < .001 or > 600 || start + duration > int.MaxValue / 1000d)
             throw new ArgumentOutOfRangeException(nameof(duration));
-        return Task.Run(() => ReadFile(path, subtitleId, ct, edition, new Window(start, duration)), ct);
+        return Task.Run(() => ReadFile(path, subtitleId, ct, edition, new Window(start, duration, ffmpegIndex)), ct);
     }
 
-    private readonly record struct Window(double Start, double Duration)
+    private readonly record struct Window(double Start, double Duration, int? FfmpegIndex)
     {
         public double End => Start + Duration;
     }
@@ -74,14 +75,22 @@ public static class SubtitleReader
             {
                 ct.ThrowIfCancellationRequested();
                 var evt = Native.Wait(handle, .05);
-                if (evt.Id is Native.EventId.EndFile or Native.EventId.Shutdown or Native.EventId.Overflow)
-                    throw new InvalidDataException("无法提取完整字幕。请检查字幕轨道或改用外挂文字字幕。");
+                ct.ThrowIfCancellationRequested();
+                if (evt.Id == Native.EventId.EndFile)
+                    throw EndFailure(Marshal.PtrToStructure<Native.EndFile>(evt.Data));
+                if (evt.Id == Native.EventId.Shutdown)
+                    throw new InvalidDataException("字幕读取器意外关闭，请重试。");
+                if (evt.Id == Native.EventId.Overflow)
+                    throw new MpvException(-1, "字幕读取事件积压，请稍后重试。");
                 if (window is { } range && evt.Id == Native.EventId.FileLoaded)
                 {
                     if (!Native.Flag(handle, "seekable"))
                         throw new InvalidDataException("此媒体不支持定位，请改用外挂文字字幕。");
+                    // A second demuxer can assign the same player ID to a different stream.
                     if (!Native.Read(handle, "current-tracks/sub", track =>
-                        track["id"].Int64 == subtitleId && SubtitleCue.IsText(track["codec"].Text)))
+                        track["id"].Int64 == subtitleId && SubtitleCue.IsText(track["codec"].Text) &&
+                        (range.FfmpegIndex == null || track["ff-index"].Kind == Native.Format.Int64 &&
+                            track["ff-index"].Int64 == range.FfmpegIndex)))
                         throw new InvalidDataException("找不到所选文字字幕轨道。");
                     if (Native.Number(handle, "duration") is > 0 and var length && range.Start >= length) return [];
                 }
@@ -110,6 +119,25 @@ public static class SubtitleReader
             throw new ServiceException("读取字幕超时，请改用外挂文字字幕。");
         }
         finally { Native.Destroy(handle); }
+    }
+
+    private static Exception EndFailure(Native.EndFile end)
+    {
+        if (end.Error < 0)
+            return new MpvException(end.Error, end.Error switch
+            {
+                -13 => "无法打开字幕流，请检查网络或字幕访问权限。",
+                -16 => "字幕流中没有可读取的字幕轨道。",
+                -17 => "无法识别字幕流格式，请检查字幕内容。",
+                _ => null
+            });
+        return new InvalidDataException(end.Reason switch
+        {
+            Native.EndReason.Eof => "字幕流提前结束，未能读完所选字幕。",
+            Native.EndReason.Redirect => "字幕地址返回了播放列表，请改用独立的文字字幕。",
+            Native.EndReason.Stop or Native.EndReason.Quit => "字幕读取已中断，请重试。",
+            _ => "字幕读取失败，请检查所选轨道或改用外挂文字字幕。"
+        });
     }
 
     internal static SubtitleCue[] Lines(nint handle, bool secondary = false, bool allowEmpty = false)

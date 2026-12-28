@@ -3,17 +3,18 @@ using System.Text.Json;
 
 namespace LovisPlayer.Desktop.Services;
 
-// One opted-in recognition session. The dispatcher owns the clock and published
-// translations. A worker only ever sees a snapshot of one window of dialogue.
+// The dispatcher owns the clock, in-flight window and displayed translations.
+// Speech has no media context. Only explicitly cached transcripts can persist translations.
 internal sealed class CaptionTranslation(SubtitleTranslator translator, SubtitleTranslationOptions options,
-    string uiLanguage, Action<string, bool> status, CancellationToken ct) : IDisposable
+    string uiLanguage, Action<string, bool> status, CancellationToken ct, DiagnosticLog? log = null, long? loadId = null) : IDisposable
 {
     private sealed record Window(SpeechLine[] Source, string[] Translations);
-    private sealed record Result(string[] Text, IReadOnlyDictionary<string, string>? Terms, bool Cached);
+    private readonly TranslationSession _session = new(translator, options, uiLanguage);
     private readonly Dictionary<int, Window> _windows = [];
-    private IReadOnlyDictionary<string, string>? _terms;
+    private Window? _partial;
     private CancellationTokenSource? _pending;
-    private int _reading, _missed;
+    private int _reading, _missed, _positionMs;
+    private long _backgroundAfter;
     private string? _liveSource, _liveText;
     private bool _failed, _disposed;
 
@@ -22,28 +23,35 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
 
     public string? Lookup(SpeechLine? line)
     {
-        if (Stopped || line == null ||
-            !_windows.TryGetValue((int)(line.Start / CaptionCache.WindowSeconds), out var window)) return null;
+        if (Stopped || line == null) return null;
+        int key = (int)(line.Start / CaptionCache.WindowSeconds);
+        var window = key == _reading && _partial != null ? _partial : _windows.GetValueOrDefault(key);
+        if (window == null) return null;
         int index = Array.IndexOf(window.Source, line);
-        return index < 0 ? null : window.Translations[index];
+        return index < 0 || string.IsNullOrEmpty(window.Translations[index]) ? null : window.Translations[index];
     }
 
-    // The recognizer also prefetches two windows. Never queue a whole film,
-    // or submit a second request just because another clock tick arrived.
-    public void Update(int current, Func<int, SpeechLine[]?> windowAt, CaptionCache? cache)
+    // Follow the recognizer's budget. Pause or a low media buffer can shrink
+    // that budget without discarding an already-paid request. Seeks call Pause.
+    public void Update(int current, Func<int, SpeechLine[]?> windowAt, CaptionCache? cache,
+        int ahead = CaptionPrefetch.PausedAhead, int positionMs = 0)
     {
         if (Stopped || _failed) return;
+        Volatile.Write(ref _positionMs, positionMs);
         if (_pending != null)
         {
-            if (_reading >= current - 1 && _reading <= current + 2) return;
+            if (_reading >= current - 1 && _reading <= current + CaptionPrefetch.MaxAhead) return;
             Pause();
         }
-        for (int next = current; next <= current + 2; next++)
+        int last = current + Math.Clamp(ahead, 0, CaptionPrefetch.MaxAhead);
+        for (int next = current; next <= last; next++)
         {
             var lines = windowAt(next);
             if (lines == null) return;
             if (lines.Length == 0 || _windows.TryGetValue(next, out var old) &&
                 (ReferenceEquals(lines, old.Source) || lines.SequenceEqual(old.Source))) continue;
+            if (next > current + CaptionPrefetch.PausedAhead && Environment.TickCount64 < _backgroundAfter) return;
+            _backgroundAfter = Environment.TickCount64 + CaptionPrefetch.BackgroundIntervalMs;
             _ = TranslateAsync(next, lines, cache);
             return;
         }
@@ -69,6 +77,7 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
     public void Pause()
     {
         _liveSource = _liveText = null;
+        _partial = null;
         var pending = _pending;
         _pending = null;
         pending?.Cancel();
@@ -79,7 +88,6 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
         _disposed = true;
         Pause();
         _windows.Clear();
-        _terms = null;
     }
 
     private void Fail(string reason)
@@ -93,24 +101,62 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
         _reading = index;
         using var operation = _pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = operation.Token;
-        var terms = _terms;
         try
         {
             status("正在翻译识别字幕…", false);
-            var result = await Task.Run(() => RequestAsync(index, lines, cache, terms, token), token);
-            token.ThrowIfCancellationRequested();
-            if (options.IncludeContext && result.Terms != null) _terms = result.Terms;
-            _missed = 0;
-            if (index < 0)
+            if (cache != null)
             {
-                _liveText = result.Text[0];
-                status("已翻译实时字幕", false);
+                cache = TranslationCache(cache, lines);
+                var saved = await cache.ReadAsync(index, token);
+                token.ThrowIfCancellationRequested();
+                if (saved != null && saved.Length == lines.Length)
+                {
+                    Store(saved.Select(l => l.Text).ToArray(), cached: true);
+                    return;
+                }
             }
-            else
+
+            var cues = lines.Select(l => new SubtitleCue((int)(l.Start * 1000), (int)(l.End * 1000), l.Text)).ToArray();
+            int Position() => index < 0 ? 0 : Volatile.Read(ref _positionMs);
+            await _session.TranslateAsync(cues, Position, Publish, token,
+                TimeSpan.FromSeconds(index < 0 ? 4 : CaptionCache.WindowSeconds));
+
+            async Task Publish(string[] text, int done, bool partial)
             {
-                _windows[index] = new(lines, result.Text);
-                if (_windows.Count > 80) _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - index)));
-                status(Format.Join(result.Cached ? "已使用本地译文" : "已翻译", Format.Time(lines[^1].End)), false);
+                token.ThrowIfCancellationRequested();
+                if (partial)
+                {
+                    // The translator reuses its output array. A partial snapshot must
+                    // never count as a completed window after a seek or cancellation.
+                    _partial = new(lines, [.. text]);
+                    status($"正在翻译识别字幕 · {done} / {lines.Length} 句", false);
+                    return;
+                }
+                if (cache != null)
+                {
+                    var translated = lines.Select((line, i) => line with { Text = text[i] }).ToArray();
+                    await cache.WriteAsync(index, translated, token);
+                    token.ThrowIfCancellationRequested();
+                }
+                Store(text, cached: false);
+            }
+
+            void Store(string[] text, bool cached)
+            {
+                log?.Write(cached ? DiagnosticEvent.TranslationCacheHit : DiagnosticEvent.SpeechTranslated,
+                    loadId, position: index < 0 ? null : index * CaptionCache.WindowSeconds, count: text.Length);
+                _missed = 0;
+                _partial = null;
+                if (index < 0)
+                {
+                    _liveText = text[0];
+                    status("已翻译实时字幕", false);
+                    return;
+                }
+                _windows[index] = new(lines, text);
+                if (_windows.Count > CaptionPrefetch.Capacity)
+                    _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - index)));
+                status(Format.Join(cached ? "已使用本地译文" : "已翻译", Format.Time(lines[^1].End)), false);
             }
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -119,46 +165,33 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
             Fail(error switch
             {
                 ServiceException => error.Message,
-                OperationCanceledException => "翻译服务响应超时。",
+                OperationCanceledException or TimeoutException => "翻译服务响应超时。",
                 _ => "无法翻译识别字幕，请检查接口配置与网络。"
             });
         }
-        finally { if (_pending == operation) _pending = null; }
+        finally
+        {
+            if (_pending == operation)
+            {
+                _pending = null;
+                _partial = null;
+            }
+        }
     }
 
-    private async Task<Result> RequestAsync(int index, SpeechLine[] lines, CaptionCache? cache,
-        IReadOnlyDictionary<string, string>? terms, CancellationToken token)
+    private CaptionCache TranslationCache(CaptionCache cache, SpeechLine[] lines)
     {
         // Derive from the protected speech cache's account/media/track identity.
         // Different decodes of the same window can produce different words.
-        if (cache != null)
+        var config = _session.Options;
+        return cache.ForTranslation(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            cache = cache.ForTranslation(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                Schema = "speech-translation-v1",
-                Target = options.Target(uiLanguage).ToLowerInvariant(),
-                Endpoint = options.ChatEndpoint().AbsoluteUri,
-                options.Model,
-                options.IncludeContext,
-                lines
-            })));
-            var saved = await cache.ReadAsync(index, token);
-            if (saved != null && saved.Length == lines.Length)
-                return new(saved.Select(l => l.Text).ToArray(), null, true);
-        }
-
-        // No metadata, playback addresses, original audio or cross-item context.
-        var cues = lines.Select(l => new SubtitleCue((int)(l.Start * 1000), (int)(l.End * 1000), l.Text)).ToArray();
-        var context = options.IncludeContext ? new SubtitleContext(null, terms) : null;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(index < 0 ? 4 : CaptionCache.WindowSeconds));
-        var result = await translator.TranslateAsync(options, uiLanguage, cues, context, null, deadline.Token);
-        deadline.Token.ThrowIfCancellationRequested();
-        if (cache != null)
-        {
-            var translated = lines.Select((line, i) => line with { Text = result.Lines[i] }).ToArray();
-            await cache.WriteAsync(index, translated, token);
-        }
-        return new(result.Lines, result.Glossary, false);
+            Schema = "speech-translation-v1",
+            Target = _session.Target.ToLowerInvariant(),
+            Endpoint = config.ChatEndpoint().AbsoluteUri,
+            config.Model,
+            config.IncludeContext,
+            lines
+        })));
     }
 }

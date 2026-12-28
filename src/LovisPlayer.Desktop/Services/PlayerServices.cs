@@ -4,6 +4,7 @@ internal sealed class PlayerServices : IDisposable
 {
     private string? _lastSaveWarning;
     public SettingsStore Store { get; }
+    public DiagnosticLog Log { get; }
     public PlayerSettings Settings => Store.Value;
     public HttpClient Http { get; }
     public HttpClient CommentsHttp { get; }
@@ -28,9 +29,12 @@ internal sealed class PlayerServices : IDisposable
         // A separate connection pool prevents the comment service from inheriting media credentials.
         CommentsHttp = commentsHttp ?? Endpoints.Client(TimeSpan.FromSeconds(45));
         _translationHttp = translationHttp ?? Endpoints.Client(TimeSpan.FromMinutes(2));
-        Translator = new(_translationHttp);
-        SubtitleModels = new(_translationHttp);
         Store = new(directory);
+        Log = new(Store.DirectoryPath, Settings.DiagnosticLoggingEnabled);
+        Log.Write(DiagnosticEvent.AppStarted);
+        if (Store.LoadWarning != null) Log.Write(DiagnosticEvent.SettingsError);
+        Translator = new(_translationHttp, Log);
+        SubtitleModels = new(_translationHttp);
         SubtitleCache = new(Path.Combine(Store.DirectoryPath, "translations"));
         Files = new(Http, SaveCredentialsAsync);
         Art = new(Path.Combine(Store.DirectoryPath, "art"));
@@ -100,7 +104,10 @@ internal sealed class PlayerServices : IDisposable
 
         // Playback ticks and window shutdown can both request a save. Repeat a warning only after recovery.
         if (Interlocked.Exchange(ref _lastSaveWarning, warning) != warning && warning != null)
+        {
+            Log.Write(DiagnosticEvent.SettingsError);
             Notification?.Invoke(warning);
+        }
     }
 
     public void Dispose()
@@ -111,5 +118,7 @@ internal sealed class PlayerServices : IDisposable
         CommentsHttp.Dispose();
         _updatesHttp?.Dispose();
         _translationHttp.Dispose();
+        Log.Write(DiagnosticEvent.AppExit);
+        Log.Dispose();
     }
 }

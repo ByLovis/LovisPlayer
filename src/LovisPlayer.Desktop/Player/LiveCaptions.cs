@@ -18,7 +18,7 @@ internal sealed partial class PlayerWindow
     private CancellationTokenSource? _speechOperation;
     private CaptionSession? _speechSession;
     private int _modelIndex = -1, _speechLanguage;
-    private bool _storeSpeech, _useCpu, _listen, _repairModel;
+    private bool _storeSpeech, _useCpu, _listen, _repairModel, _offerLoopback;
     private string _speechNote = "";
     private TextBlock? _speechStatus;
     private SubtitleTranslationOptions? _speechTranslationOptions;
@@ -64,6 +64,15 @@ internal sealed partial class PlayerWindow
             var button = Btn(start, () => BeginSpeech(listen, !installed || _repairModel), "Primary");
             button.IsEnabled = available;
             Add(button);
+            if (_offerLoopback && installed && !listen && available)
+            {
+                Hint("可改用 Windows 11 读取本播放器的输出声音。请保持有声播放并关闭音频直通。");
+                Add(Btn("改用播放声音识别", () =>
+                {
+                    _listen = true;
+                    BeginSpeech(true, false);
+                }, "SoftAction"));
+            }
         }
         SpeechTranslationControls();
         Caption("语音模型");
@@ -108,7 +117,7 @@ internal sealed partial class PlayerWindow
         else
         {
             ToggleSetting("缓存识别结果", _storeSpeech, value => _storeSpeech = value).IsEnabled = !running;
-            Hint("预读当前音轨，支持暂停和跳转。远程视频会额外读取数据。本地文件和部分 Emby 直连视频可加密缓存识别原文及译文。");
+            Hint("按播放进度最多预读约 2 分钟，暂停时最多处理当前及后两段。远程视频会额外读取数据。部分点播源支持加密缓存原文及译文。");
         }
         Hint("与影片字幕独立显示。可在字幕面板调整字号。");
         Option("返回字幕", false, () => PanelFor("sub"), Glyph.Back);
@@ -130,6 +139,7 @@ internal sealed partial class PlayerWindow
     private void ResetSpeech()
     {
         StopSpeech("");
+        _offerLoopback = false;
         _listen = false;
         _storeSpeech = false;
     }
@@ -157,6 +167,7 @@ internal sealed partial class PlayerWindow
 
     private void ReportSpeechTranslation(string text, bool failed)
     {
+        if (failed) _app.Log.Write(DiagnosticEvent.SpeechTranslationError, _loadId, position: State.Position);
         if (failed)
         {
             // Leave recognition running. The switch now accurately reflects that
@@ -198,6 +209,7 @@ internal sealed partial class PlayerWindow
             return;
         }
         var operation = _speechOperation = CancellationTokenSource.CreateLinkedTokenSource(_itemLife.Token);
+        _offerLoopback = false;
         var model = CaptionModels.All[_modelIndex];
         string action = import != null ? "正在导入" : download ? "正在下载" : "正在校验";
         SpeechStatus($"{action} {model.Label}…");
@@ -230,7 +242,7 @@ internal sealed partial class PlayerWindow
                 return;
             }
             string language = SpeechLanguages[_speechLanguage].Code;
-            var session = _speechSession = new CaptionSession(audio, listen, Note);
+            var session = _speechSession = new CaptionSession(audio, listen, Note, _app.Log, _loadId);
             Note("正在准备识别…");
             RefreshSpeechOptions();
             SyncSpeech(State);
@@ -238,18 +250,24 @@ internal sealed partial class PlayerWindow
             var cache = !listen && _storeSpeech ?
                 await CaptionCache.CreateAsync(_app.Store.DirectoryPath, media, audio, model, language, ct) : null;
             using var recognizer = new CaptionRecognizer(model, path, language, !_useCpu);
-            await session.RunAsync(media.Address, recognizer, cache, ct);
+            long load = _loadId;
+            _app.Log.Write(DiagnosticEvent.SpeechStarted, load, position: State.Position);
+            try { await session.RunAsync(media.Address, recognizer, cache, ct, media); }
+            finally { _app.Log.Write(DiagnosticEvent.SpeechStopped, load); }
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
+            _app.Log.Write(DiagnosticEvent.SpeechError, _loadId, position: State.Position, error: error,
+                code: (error as MpvException)?.ErrorCode);
             if (_speechSession == null && import == null && error is InvalidDataException) _repairModel = true;
+            _offerLoopback = _speechSession?.Listen == false && error is InvalidDataException or MpvException or IOException or TimeoutException;
             string reason = error switch
             {
                 InvalidDataException or NotSupportedException or TimeoutException => error.Message,
                 HttpRequestException or OperationCanceledException => "下载模型超时或网络不可用，请重试或导入本地模型。",
                 UnauthorizedAccessException => "无法访问模型目录，请检查权限。",
-                MpvException => "读取音轨失败，请尝试直接识别播放声音。",
+                MpvException mpv => $"{mpv.Message}（mpv {mpv.ErrorCode}）可尝试「直接识别播放声音」。",
                 _ => "实时字幕启动失败，请检查模型文件和运行库，或尝试仅使用 CPU。"
             };
             Note(reason);
@@ -298,7 +316,7 @@ internal sealed partial class PlayerWindow
             else
             {
                 _speechTranslation ??= new CaptionTranslation(_app.Translator, options,
-                    SubtitleTranslationDialog.UiLanguage(this), ReportSpeechTranslation, operation.Token);
+                    SubtitleTranslationDialog.UiLanguage(this), ReportSpeechTranslation, operation.Token, _app.Log, _loadId);
             }
         }
         bool seeking = state.Seeking || _pendingSeek != null || _dragging;

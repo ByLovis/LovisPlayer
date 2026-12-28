@@ -11,16 +11,18 @@ public static class CaptionAudio
     public const int SampleRate = 16_000;
 
     public static Task<float[]> ReadAsync(string address, int audioId, int? ffmpegIndex, double startSeconds,
-        double durationSeconds, CancellationToken ct)
+        double durationSeconds, CancellationToken ct, double mediaDuration = 0)
     {
         if (audioId <= 0) throw new ArgumentOutOfRangeException(nameof(audioId));
         if (!double.IsFinite(startSeconds) || startSeconds < 0) throw new ArgumentOutOfRangeException(nameof(startSeconds));
         if (!double.IsFinite(durationSeconds) || durationSeconds is < (1.0 / SampleRate) or > 120)
             throw new ArgumentOutOfRangeException(nameof(durationSeconds));
-        return Task.Run(() => ReadWindowAsync(address, audioId, ffmpegIndex, startSeconds, durationSeconds, ct), ct);
+        if (!double.IsFinite(mediaDuration) || mediaDuration < 0) throw new ArgumentOutOfRangeException(nameof(mediaDuration));
+        return Task.Run(() => ReadWindowAsync(address, audioId, ffmpegIndex, startSeconds, durationSeconds, mediaDuration, ct), ct);
     }
 
-    private static async Task<float[]> ReadWindowAsync(string address, int aid, int? index, double start, double length, CancellationToken ct)
+    private static async Task<float[]> ReadWindowAsync(string address, int aid, int? index, double start, double length,
+        double duration, CancellationToken ct)
     {
         var input = PlaybackInput.Resolve(address);
         if (input.IsDisc) throw new InvalidDataException("光盘暂不支持实时字幕。");
@@ -36,16 +38,26 @@ public static class CaptionAudio
         var received = ReceiveAsync(pipe, data, stop.Token);
         try
         {
-            double? first = Decode(input.Path, name, aid, index, start, length, ct);
+            var (first, audioEnd) = Decode(input.Path, name, aid, index, start, length, duration, ct);
+            ct.ThrowIfCancellationRequested();
             if (first == null) return [];
             if (first >= start + length) return new float[data.Length / sizeof(float)];
-            int count = await received.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false) / sizeof(float);
-            if (count == 0) return [];
+            int bytes;
+            try { bytes = await received.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false); }
+            catch (TimeoutException e) { throw new TimeoutException("等待音频采样超时，请稍后重试。", e); }
+            catch (IOException e) { throw new IOException("音频采样传输中断，请重试。", e); }
+            ct.ThrowIfCancellationRequested();
+            if (bytes == 0 || bytes % sizeof(float) != 0) throw new IOException("音轨未返回有效的音频采样。");
+            int count = bytes / sizeof(float);
             // An audio track may start later than the video. Preserve that gap in the media timeline.
             int offset = (int)Math.Round(Math.Clamp(first.Value - start, -length, length) * SampleRate);
             int skip = Math.Max(0, -offset), pad = Math.Max(0, offset);
             int limit = data.Length / sizeof(float);
             int size = Math.Clamp(count + offset, 0, limit);
+            // A truncated network response can look like normal EOF to the demuxer.
+            // Keep short final packets and allow audio to finish before the video.
+            if (size == 0 || (start + length < audioEnd - .5 && size < limit - SampleRate / 2))
+                throw new IOException("音轨片段提前中断，未收到完整的音频采样。");
             // Avoid accumulating sub-millisecond packet rounding over sequential windows.
             float[] samples = new float[limit - size <= SampleRate / 1000 ? limit : size];
             var pcm = MemoryMarshal.Cast<byte, float>(data);
@@ -60,7 +72,9 @@ public static class CaptionAudio
         {
             stop.Cancel();
             try { await received.ConfigureAwait(false); }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            // The normal path already awaited the reader. A broken pipe during
+            // teardown must not mask the native error code or a canceled seek.
+            catch (Exception e) when (e is OperationCanceledException or IOException) { }
         }
     }
 
@@ -72,7 +86,8 @@ public static class CaptionAudio
         return bytes;
     }
 
-    private static double? Decode(string path, string pipeName, int aid, int? index, double start, double length, CancellationToken ct)
+    private static (double? First, double AudioEnd) Decode(string path, string pipeName, int aid, int? index,
+        double start, double length, double duration, CancellationToken ct)
     {
         var options = PlaybackProfile.Startup(0);
         options["vid"] = options["sid"] = options["sub-auto"] = options["audio-file-auto"] = "no";
@@ -95,6 +110,7 @@ public static class CaptionAudio
         {
             foreach (var (key, value) in options) Native.Check(Native.Option(handle, key, value));
             Native.Check(Native.Initialize(handle));
+            ct.ThrowIfCancellationRequested();
             Native.Load(handle, path, "");
             long deadline = Environment.TickCount64 + 60_000;
             double? first = null;
@@ -102,31 +118,64 @@ public static class CaptionAudio
             {
                 ct.ThrowIfCancellationRequested();
                 var e = Native.Wait(handle, .05);
-                if (e.Id is Native.EventId.Shutdown or Native.EventId.Overflow) throw new MpvException(-18);
+                ct.ThrowIfCancellationRequested();
+                if (e.Id == Native.EventId.Shutdown) throw new IOException("音轨读取器意外关闭。");
+                if (e.Id == Native.EventId.Overflow) throw new MpvException(-1, "音轨读取事件积压，请稍后重试。");
+                // Once END_FILE arrives, duration may already have disappeared.
+                if (e.Id == Native.EventId.FileLoaded && duration <= 0) duration = Native.Number(handle, "duration");
                 if (e.Id == Native.EventId.EndFile)
                 {
                     var end = Marshal.PtrToStructure<Native.EndFile>(e.Data);
-                    // libmpv can report "nothing to play" when starting beyond the final packet.
-                    if (end.Reason == Native.EndReason.Error && end.Error == -16 && start > 0 && first == null) return null;
-                    if (end.Reason != Native.EndReason.Eof) throw new MpvException(end.Error < 0 ? end.Error : -13);
-                    return first;
+                    // "Nothing to play" is only expected for a seek past a known end.
+                    if (first == null && duration > 0 && start >= duration - .001 &&
+                        (end.Reason == Native.EndReason.Eof || end is { Reason: Native.EndReason.Error, Error: -16 }))
+                        return (null, duration);
+                    if (end.Error < 0 || end.Reason != Native.EndReason.Eof) throw EndFailure(end);
+                    if (first == null) throw new IOException("音轨在解码开始前已中断。");
+                    return (first, duration);
                 }
                 if (e.Id != Native.EventId.PlaybackRestart || first != null) continue;
 
                 // Verify the mapping while still paused. mpv silently picks another audio track if aid is unavailable.
-                bool selected = Native.Read(handle, "current-tracks/audio", track =>
-                    track["id"].Int64 == aid && (index == null ||
-                    track["ff-index"].Kind == Native.Format.Int64 && track["ff-index"].Int64 == index));
+                var (selected, trackDuration) = Native.Read(handle, "current-tracks/audio", track =>
+                    (track["id"].Int64 == aid && (index == null ||
+                     track["ff-index"].Kind == Native.Format.Int64 && track["ff-index"].Int64 == index),
+                     track["demux-duration"].Number));
                 if (Native.Number(handle, "track-list/count") == 0) continue;
-                if (!selected || !Native.Flag(handle, "seekable"))
-                    throw new InvalidDataException("无法定位当前音轨，请选择可跳转的媒体和内置音轨。");
-                first = Native.Read<double?>(handle, "audio-pts", pts => pts.Kind == Native.Format.Double ? pts.Number : null);
-                // A window entirely before the first audio packet is silence. At EOF there is no next window.
-                if (first == null) return Native.Number(handle, "duration") > start ? start + length : null;
+                if (!selected) throw new InvalidDataException("当前音轨与识别所选音轨不一致，请重新选择内置音轨。");
+                if (!Native.Flag(handle, "seekable"))
+                    throw new InvalidDataException("此音轨不支持定位，请改用直接识别播放声音。");
+                if (duration <= 0) duration = Native.Number(handle, "duration");
+                if (duration > 0 && start >= duration - .001) return (null, duration);
+                // Demux duration is a hint for tail validation. A late-starting
+                // track can still have real audio beyond that relative duration.
+                if (trackDuration > 0 && (duration <= 0 || trackDuration < duration)) duration = trackDuration;
+                first = Timestamp(handle, "audio-pts") ?? Timestamp(handle, "time-pos");
+                if (first == null) throw new IOException("无法确定音轨采样的时间位置。");
+                if (first >= start + length) return (first, duration);
                 Native.Check(Native.Set(handle, "pause", "no"));
             }
             throw new TimeoutException("读取音轨超时，请稍后重试。");
         }
         finally { Native.Destroy(handle); }
+    }
+
+    private static double? Timestamp(nint handle, string property) =>
+        Native.Read<double?>(handle, property, pts => pts.Kind == Native.Format.Double ? pts.Number : null);
+
+    private static Exception EndFailure(Native.EndFile end)
+    {
+        if (end.Error < 0)
+            return new MpvException(end.Error, end.Error switch
+            {
+                -13 => "无法打开识别音轨，请检查网络或媒体访问权限。",
+                -14 => "无法启动识别用的音频输出，请重试。",
+                -16 => "当前片段没有可解码的音频，请检查所选音轨。",
+                -17 => "无法识别音轨数据格式，请检查播放源。",
+                _ => null
+            });
+        return end.Reason == Native.EndReason.Redirect
+            ? new InvalidDataException("音轨地址返回了播放列表，请改用直接识别播放声音。")
+            : new IOException("音轨读取意外中断，请重试。");
     }
 }

@@ -9,9 +9,12 @@ public partial class MainWindow
         if (MediaPicker.Files(this) is { } files) OpenPaths(files);
     }
 
-    private void OpenUrl()
+    private void OpenUrl() => OpenUrl("");
+
+    private void OpenUrl(string initial)
     {
-        if (MediaPicker.Stream(this) is { } link) OpenPaths([link]);
+        if (MediaPicker.Stream(this, Options.KeepHistory, initial: initial) is { } link)
+            OpenPaths([link.Address], rememberStream: link.Remember);
     }
 
     internal void ReceiveLaunch(string[] paths)
@@ -32,13 +35,13 @@ public partial class MainWindow
         OpenPaths(paths);
     }
 
-    internal void OpenPaths(IEnumerable<string> paths)
+    internal void OpenPaths(IEnumerable<string> paths, bool rememberStream = false)
     {
         ClosePictures();
-        if (_player != null) { _player.OpenAdditional(paths); return; }
+        if (_player != null) { _player.OpenAdditional(paths, rememberStream: rememberStream); return; }
         StartWhenReady(async ct =>
         {
-            var request = await OpenRequest.ParseAsync(paths, ct);
+            var request = await OpenRequest.ParseAsync(paths, ct, rememberStream);
             ct.ThrowIfCancellationRequested();
             if (request.Folder != null) AddFolder(preset: request.Folder);
             else if (request.Playlist != null) AddLocation(SourceKind.Playlist, preset: request.Playlist);

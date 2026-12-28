@@ -63,9 +63,10 @@ internal static partial class Program
                 else if (args is ["--driver-host", ..]) throw new TestFailure("Usage: --driver-host [player]");
                 else if (args is ["--live-captions", _, _, _] or ["--live-captions", _, _, _, "--capture", _])
                     await LiveCaptionTests.RunAsync(args[1], args[2], args[3]);
-                else if (args is ["--stream-translation", _, _, "--speech", var speechModel])
-                    await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), "--speech", speechModel);
-                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance"])
+                else if (args is ["--open-link"]) await OpenLinkAsync(Console.ReadLine());
+                else if (args is ["--stream-translation", _, _, "--speech" or "--speech-ahead" or "--emby-audio", var speechModel])
+                    await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args[3], speechModel);
+                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby"])
                     await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args.Last());
                 else if (args is ["--live-models"])
                 {
@@ -137,7 +138,7 @@ internal static partial class Program
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine((live || args is ["--danmu-render"] or ["--stream-translation", ..] or ["--live-models"])
+                Console.Error.WriteLine((live || args is ["--danmu-render"] or ["--stream-translation", ..] or ["--live-models"] or ["--open-link"])
                     && ex is not TestFailure ? ex.GetType().Name : ex.Message);
                 Console.Error.WriteLine(ex.StackTrace);
             }

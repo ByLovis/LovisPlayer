@@ -8,7 +8,8 @@ internal static class PlayerLabels
     public static readonly string[] Skip = ["仅提示", "延迟跳过", "自动跳过", "关闭"];
     public static readonly (string Action, string Keys)[] Shortcuts =
     [
-        ("打开文件 / 播放链接", "Ctrl + O  /  Ctrl + L"),
+        ("打开文件", "Ctrl + O"),
+        ("播放链接", "Ctrl + U  /  Ctrl + L"),
         ("搜索 / 设置", "Ctrl + K  /  Ctrl + ,"),
         ("收起或展开侧栏", "Ctrl + B"),
         ("播放或暂停", "空格"),

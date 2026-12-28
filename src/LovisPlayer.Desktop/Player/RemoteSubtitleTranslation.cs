@@ -7,20 +7,45 @@ namespace LovisPlayer.Desktop;
 // Decode only the current section plus one ahead, and stop reading while paused.
 internal sealed partial class PlayerWindow
 {
+    // Keep cancellation tied to the playhead for both range reads and decoded captions.
+    // A seek cancels just this batch, not the user's translation setting for the film.
+    private static async Task<bool> RunSubtitleWindowAsync(Func<CancellationToken, Task> run,
+        Func<bool> relevant, CancellationToken ct)
+    {
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            var task = run(read.Token);
+            while (!task.IsCompleted)
+            {
+                if (await Task.WhenAny(task, Task.Delay(150, ct)) == task) break;
+                if (!ct.IsCancellationRequested && relevant()) continue;
+                read.Cancel();
+                break;
+            }
+            await task;
+            ct.ThrowIfCancellationRequested();
+            return !read.IsCancellationRequested;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && (read.IsCancellationRequested || !relevant()))
+        {
+            return false;
+        }
+    }
+
     private async Task TranslateRemoteAsync(MediaSession media, PlaybackTrack source, long loadId, byte[] key,
-        SubtitleTranslationOptions options, string uiLanguage, bool refresh, Action<string> status, CancellationToken ct)
+        TranslationSession translation, bool refresh, Action<string> status, CancellationToken ct)
     {
         const int span = 40;
         double duration = State.Duration;
         var edition = _editionId;
-        var target = options.Target(uiLanguage);
+        var target = translation.Target;
         var label = SubtitleTranslationDialog.LanguageName(target);
         var sections = new Dictionary<int, TranslatedSubtitles>();
         // Older versions cached an entire interleaved track. Reuse the paid
         // result only where a newer, individually refreshed section is absent.
         var legacy = refresh ? null : await _app.SubtitleCache.ReadAsync(key, ct);
         int failedAhead = -1;
-        IReadOnlyDictionary<string, string>? terms = null;
         int Current() => SubtitleClock() / (span * 1000);
 
         async Task PresentAsync(int index, SubtitleCue[] cues, string[] lines, bool partial, CancellationToken token)
@@ -31,8 +56,8 @@ internal sealed partial class PlayerWindow
                 .SelectMany(s => s.Value.Source.Zip(s.Value.Translations))
                 .Concat(cues.Zip(lines)).DistinctBy(p => p.First).OrderBy(p => p.First.StartMs).ToArray();
             if (timeline.Length == 0) return;
-            await Engine.ApplyTranslationAsync(loadId, source.Id, timeline.Select(p => p.First).ToArray(),
-                timeline.Select(p => p.Second).ToArray(), target, token, partial);
+            await ApplySubtitleLinesAsync(loadId, source, timeline.Select(p => p.First).ToArray(),
+                timeline.Select(p => p.Second).ToArray(), target, partial, token);
         }
 
         async Task ReadAsync(int index, CancellationToken token)
@@ -53,10 +78,13 @@ internal sealed partial class PlayerWindow
                 result = new(matches.Select(p => p.First).ToArray(), matches.Select(p => p.Second).ToArray());
             }
             bool cached = result != null;
+            if (cached) _app.Log.Write(DiagnosticEvent.TranslationCacheHit, loadId, source.Id, source.FfmpegIndex, start, end - start);
             if (result == null)
             {
-                options.Validate();
-                var cues = await SubtitleReader.ReadWindowAsync(media.Address, source.Id, token, edition, start, end - start);
+                translation.Options.Validate();
+                var cues = await ExtractAsync(DiagnosticEvent.SubtitleExtractWindow, loadId, source, start, end - start,
+                    (_, cancel) => SubtitleReader.ReadWindowAsync(media.Address, source.Id, cancel, edition, start,
+                        end - start, source.FfmpegIndex), token);
                 token.ThrowIfCancellationRequested();
                 if (cues.Length == 0)
                 {
@@ -74,18 +102,14 @@ internal sealed partial class PlayerWindow
                 if (index != Current() && TranslationActive)
                     await PresentAsync(index, cues, new string[cues.Length], true, token);
                 Report(0);
-                async Task Publish(string[] lines, int done)
+                async Task Publish(string[] lines, int done, bool partial)
                 {
                     token.ThrowIfCancellationRequested();
                     Report(done);
-                    if (!(refresh && TranslationActive))
-                        await PresentAsync(index, cues, lines, true, token);
+                    if (!(partial && refresh && TranslationActive))
+                        await PresentAsync(index, cues, lines, partial, token);
                 }
-                var translation = await _app.Translator.TranslateProgressiveAsync(options, uiLanguage, cues,
-                    options.IncludeContext ? new SubtitleContext(null, terms) : null, SubtitleClock, Publish, token);
-                token.ThrowIfCancellationRequested();
-                terms = translation.Glossary;
-                result = new(cues, translation.Lines);
+                result = await translation.TranslateAsync(cues, SubtitleClock, Publish, token);
             }
 
             if (result.Source.Length == 0)
@@ -94,7 +118,7 @@ internal sealed partial class PlayerWindow
                 status($"此段没有对白 · {range}");
                 return;
             }
-            await PresentAsync(index, result.Source, result.Translations, false, token);
+            if (cached) await PresentAsync(index, result.Source, result.Translations, false, token);
             token.ThrowIfCancellationRequested();
             sections[index] = result;
             status($"{label} · {(cached ? "已使用本地译文" : "已翻译")} · {range}");
@@ -138,34 +162,23 @@ internal sealed partial class PlayerWindow
             }
             foreach (int stale in sections.Keys.Where(i => Math.Abs(i - current) > 1).ToArray()) sections.Remove(stale);
 
-            using var read = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {
-                var task = ReadAsync(next, read.Token);
-                while (!task.IsCompleted)
-                {
-                    if (await Task.WhenAny(task, Task.Delay(180, ct)) == task) break;
-                    int now = Current();
-                    if (ct.IsCancellationRequested || (now != next && now != current))
-                    {
-                        read.Cancel();
-                        break;
-                    }
-                }
-                await task;
-                read.Token.ThrowIfCancellationRequested();
+                if (!await RunSubtitleWindowAsync(token => ReadAsync(next, token),
+                    () => Current() == current || Current() == next, ct)) continue;
                 refresh = false;
                 failedAhead = -1;
                 TranslationProgress(1, 1);
                 RefreshSubtitleDrawer();
             }
-            catch (OperationCanceledException) when (read.IsCancellationRequested && !ct.IsCancellationRequested) { }
             catch (Exception e) when (!ct.IsCancellationRequested && next != current && Current() != next &&
                 e is not (OperationCanceledException or OutOfMemoryException))
             {
                 // No automatic retry loop. Keep the current section and retry only
                 // if the user actually reaches the section that failed.
                 failedAhead = next;
+                _app.Log.Write(DiagnosticEvent.TranslationError, loadId, source.Id, source.FfmpegIndex,
+                    next * span, error: e, code: (e as MpvException)?.ErrorCode);
                 status("后续字幕预读失败，播放到该段时重试。");
                 TranslationProgress(1, 1);
                 RefreshSubtitleDrawer();

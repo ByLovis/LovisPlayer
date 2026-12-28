@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using LovisPlayer.Playback;
 
 namespace LovisPlayer.Desktop.Services;
@@ -5,6 +7,7 @@ namespace LovisPlayer.Desktop.Services;
 internal sealed record PlayItem(string Title, string Path, LibrarySource? Source = null, MediaItem? Media = null)
 {
     public IReadOnlyList<string> Subtitles { get; init; } = [];
+    public bool ExcludeFromHistory { get; private init; }
     public bool IsTest { get; init; }
     public bool Restart { get; init; }
     public string? Version { get; init; }
@@ -14,19 +17,26 @@ internal sealed record PlayItem(string Title, string Path, LibrarySource? Source
     public string RuleKey => Media?.SeriesId != null ? $"{Source?.Key}/series/{Media.SeriesId}" :
         Source?.Kind == SourceKind.Emby ? Key :
         Source != null ? $"{Source.Key}/folder/{FileLibrary.Parent(Path)}" :
-        FileLibrary.IsStream(Path) ? Key : "folder/" + System.IO.Path.GetDirectoryName(Path);
+        FileLibrary.IsStream(Path) ? StreamRuleKey(Path) : "folder/" + System.IO.Path.GetDirectoryName(Path);
 
-    public static PlayItem Direct(string path)
+    internal static string StreamRuleKey(string address) =>
+        "stream/" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(address)));
+
+    public static PlayItem Direct(string path, bool rememberStream = false)
     {
-        string title;
         if (FileLibrary.IsStream(path))
         {
             var uri = new Uri(path);
-            title = Uri.UnescapeDataString(System.IO.Path.GetFileName(uri.AbsolutePath));
-            if (title.Length == 0 || title.Length > 110) title = uri.DnsSafeHost;
+            // Signed endpoints often put opaque credentials in the final path segment.
+            var title = uri.DnsSafeHost;
+            if (uri.Query.Length == 0 && FileLibrary.IsMedia(path))
+            {
+                string name = Uri.UnescapeDataString(System.IO.Path.GetFileName(uri.AbsolutePath));
+                if (name.Length is > 0 and <= 110 && !name.Any(char.IsControl)) title = name;
+            }
+            return new(title, path) { ExcludeFromHistory = !rememberStream };
         }
-        else title = System.IO.Path.GetFileName(path.TrimEnd('\\', '/'));
-        return new(title, path);
+        return new(System.IO.Path.GetFileName(path.TrimEnd('\\', '/')), path);
     }
 
     public static PlayItem FromEntry(LibrarySource source, LibraryEntry entry) =>
@@ -39,7 +49,10 @@ internal sealed record PlayItem(string Title, string Path, LibrarySource? Source
     public static PlayItem FromEmby(LibrarySource source, MediaItem media) => new(media.FullTitle, media.Id, source, media);
 }
 
-internal sealed record SubtitleFile(string Address, string Title, string Language, bool Default, int? Index = null);
+internal sealed record SubtitleFile(string Address, string Title, string Language, bool Default, int? Index = null)
+{
+    internal const string NetworkTitle = "网络字幕";
+}
 
 /// <summary>Playback resources and progress tracking belong to exactly one video in the queue.</summary>
 internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDisposable
@@ -117,7 +130,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
                 foreach (string sub in Item.Subtitles.Take(24))
                 {
                     // File sources can require a round trip per subtitle. Resolve these only after first frame.
-                    string title = System.IO.Path.GetFileNameWithoutExtension(FileLibrary.DisplayPath(Item.Source, sub));
+                    string title = FileLibrary.IsStream(sub) ? SubtitleFile.NetworkTitle :
+                        System.IO.Path.GetFileNameWithoutExtension(FileLibrary.DisplayPath(Item.Source, sub));
                     Subtitles.Add(new(sub, title, "und", Item.Subtitles.Count == 1));
                 }
             }
@@ -179,7 +193,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     public int? SubtitleIndex(PlaybackTrack track) => track.External
         ? _externalSubtitleIndex.TryGetValue(track.Id, out int index) ? index : null : track.FfmpegIndex;
 
-    public Task<SubtitleCue[]> ReadEmbeddedAsync(PlaybackTrack track, int? edition, CancellationToken ct)
+    public Task<SubtitleCue[]> ReadEmbeddedAsync(PlaybackTrack track, int? edition, CancellationToken ct,
+        RelayResponseInfo? response = null)
     {
         ct.ThrowIfCancellationRequested();
         if (Ticket != null)
@@ -187,9 +202,19 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             if (_relay == null || _client == null || track.FfmpegIndex is not { } index)
                 throw new InvalidDataException("此版本无法提取内封字幕，请选择外挂文字字幕。");
             var stream = _client.SubtitleStream(Ticket, index);
-            return SubtitleReader.ReadFileAsync(_relay.Register(stream, "srt", subtitle: true), 1, ct);
+            return _relay.ReadTrackAsync(stream, "srt", response, address => SubtitleReader.ReadFileAsync(address, 1, ct));
         }
         return SubtitleReader.ReadFileAsync(Address, track.Id, ct, edition);
+    }
+
+    public Task<float[]> ReadAudioWindowAsync(PlaybackTrack audio, double start, double duration,
+        RelayResponseInfo response, CancellationToken ct, double mediaDuration = 0)
+    {
+        ct.ThrowIfCancellationRequested();
+        Task<float[]> Read(string address) => CaptionAudio.ReadAsync(address, audio.Id, audio.FfmpegIndex,
+            start, duration, ct, mediaDuration);
+        if (_relay == null || Ticket is not { Transcoding: false } ticket) return Read(Address);
+        return _relay.ReadTrackAsync(ticket.Media, ticket.Source.Container?.Split(',').FirstOrDefault(), response, Read);
     }
 
     public string? SubtitleContext()
@@ -362,7 +387,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     private void Save(ProgressState state)
     {
-        if (Item.IsTest || !app.Settings.KeepHistory || (state.Position < 1 && !_rewound)) return;
+        if (Item.IsTest || Item.ExcludeFromHistory || !app.Settings.KeepHistory || (state.Position < 1 && !_rewound)) return;
         var art = Media != null ? EmbyClient.Artwork(Media, ArtworkType.Thumb, 520) : null;
         app.Settings.Record(new HistoryEntry
         {

@@ -44,6 +44,7 @@ public partial class MainWindow : Window
         _app.Notification += Toast;
         _noticeTimer.Tick += (_, _) => { _noticeTimer.Stop(); Notice.Visibility = Visibility.Collapsed; };
         _searchTimer.Tick += (_, _) => SearchNow();
+        DataObject.AddPastingHandler(SearchField, SearchPaste);
         _pageExpiry.Tick += (_, _) => TrimPages();
         SizeChanged += (_, _) => { FinishSidebarMotion(); Adapt(); Optics.Refresh(); };
         IsVisibleChanged += (_, _) => { if (!IsVisible) FinishSidebarMotion(); };
@@ -391,6 +392,20 @@ public partial class MainWindow : Window
 
     private static bool SearchLocally(Route route) => route.Kind == Section.Folder;
 
+    private void SearchPaste(object sender, DataObjectPastingEventArgs e)
+    {
+        // Intercept before the search box truncates a signed URL to 150 characters.
+        // Only an explicit paste reads the clipboard. Playback still requires confirmation.
+        if (e.SourceDataObject.GetData(DataFormats.UnicodeText) is not string text ||
+            !text.Contains("://", StringComparison.Ordinal)) return;
+        e.CancelCommand();
+        _searchTimer.Stop();
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!_closed && !_shutdownRequested && _player == null) OpenUrl(text.Trim());
+        });
+    }
+
     private void SearchChanged(object sender, TextChangedEventArgs e)
     {
         bool empty = string.IsNullOrWhiteSpace(SearchField.Text);
@@ -407,10 +422,20 @@ public partial class MainWindow : Window
         else if (!empty || SearchLocally(Current)) _searchTimer.Start();
     }
 
-    private void SearchNow()
+    private void SearchNow(bool submit = false)
     {
         _searchTimer.Stop();
         string query = SearchField.Text.Trim();
+        // Never forward links typed into the search field to a media server.
+        if (query.Contains("://", StringComparison.Ordinal))
+        {
+            if (!submit) return;
+            _updatingSearch = true;
+            SearchField.Text = Current.Kind is Section.Search or Section.Folder ? Current.Keyword ?? "" : "";
+            _updatingSearch = false;
+            OpenUrl(query);
+            return;
+        }
         int caret = SearchField.CaretIndex;
         if (SearchLocally(Current)) Navigate(Current with { Keyword = query, PageIndex = 0 }, true);
         else if (query.Length > 0 && Emby != null) Navigate(Route.Search(query), Current.Kind == Section.Search);
@@ -420,7 +445,7 @@ public partial class MainWindow : Window
 
     private void SearchKey(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) { SearchNow(); e.Handled = true; }
+        if (e.Key == Key.Enter) { SearchNow(submit: true); e.Handled = true; }
         if (e.Key == Key.Escape) { SearchField.Clear(); Keyboard.ClearFocus(); e.Handled = true; }
     }
 
@@ -435,7 +460,7 @@ public partial class MainWindow : Window
                 case Key.B: if (!e.IsRepeat) ToggleSidebar(); break;
                 case Key.K or Key.F: SearchField.Focus(); SearchField.SelectAll(); break;
                 case Key.O: PickFiles(); break;
-                case Key.L: OpenUrl(); break;
+                case Key.L or Key.U: if (!e.IsRepeat) OpenUrl(); break;
                 case Key.OemComma: Navigate(Route.Settings); break;
                 default: return;
             }
@@ -468,4 +493,5 @@ public partial class MainWindow : Window
     private void ForwardClick(object sender, RoutedEventArgs e) => Move(1);
     private void RefreshClick(object sender, RoutedEventArgs e) => Refresh();
     private void OpenClick(object sender, RoutedEventArgs e) => PickFiles();
+    private void OpenLinkClick(object sender, RoutedEventArgs e) => OpenUrl();
 }

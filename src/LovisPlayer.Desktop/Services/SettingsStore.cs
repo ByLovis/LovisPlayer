@@ -41,6 +41,7 @@ internal sealed class SettingsStore
             {
                 var value = JsonSerializer.Deserialize<PlayerSettings>(data, Json) ?? throw new JsonException();
                 Validate(value);
+                MigrateStreamRules(value.SkipRules);
                 Value = value;
                 _savedContent = SHA256.HashData(data);
             }
@@ -58,6 +59,19 @@ internal sealed class SettingsStore
             {
                 LoadWarning = _readOnly = "配置无法读取或备份，原文件已保留。本次运行无法保存设置，请检查目录权限后重启。";
             }
+        }
+    }
+
+    private static void MigrateStreamRules(Dictionary<string, SkipRule> rules)
+    {
+        // Old direct links were keyed by "/" + the entire URL. Keep the newer
+        // rule if both keys exist and defer persistence until the next normal save.
+        foreach (string key in rules.Keys.Where(k => k.StartsWith('/')).ToArray())
+        {
+            string address = key[1..];
+            if (!FileLibrary.IsStream(address)) continue;
+            rules.TryAdd(PlayItem.StreamRuleKey(address), rules[key]);
+            rules.Remove(key);
         }
     }
 

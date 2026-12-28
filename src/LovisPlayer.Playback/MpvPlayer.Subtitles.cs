@@ -10,6 +10,13 @@ public sealed partial class MpvPlayer
 {
     private sealed record SubtitlePair(int Id, int SourceId, Dictionary<string, string> Original);
 
+    public Task<SubtitleCue[]> ReadDecodedSubtitlesAsync(long loadId, int sourceId, CancellationToken ct) => Invoke(() =>
+    {
+        ct.ThrowIfCancellationRequested();
+        var load = RequireSubtitle(loadId, sourceId);
+        return SubtitleReader.Lines(_handle, load.Translation != null, allowEmpty: true);
+    });
+
     public Task<SubtitleCue[]> ReadExternalSubtitlesAsync(long loadId, int sourceId, CancellationToken ct) => Invoke(() =>
     {
         ct.ThrowIfCancellationRequested();
@@ -120,6 +127,13 @@ public sealed partial class MpvPlayer
     private void RemoveTranslation(int id) =>
         Native.Execute(_handle, "sub-remove", id.ToString(CultureInfo.InvariantCulture));
 
+    private static string TranslationStyle(string name, int size, string rgb, double outline)
+    {
+        // ASS stores opaque colors as &H00BBGGRR. Keep decimals independent of the Windows locale.
+        string bgr = string.Concat(rgb.AsSpan(5, 2), rgb.AsSpan(3, 2), rgb.AsSpan(1, 2));
+        return FormattableString.Invariant($"Style: {name},{Layout.Font},{size},&H00{bgr},&H00FFFFFF,&H30000000,&HFF000000,{(Layout.Bold ? -1 : 0)},0,0,0,100,100,0,0,1,{outline},0,2,{Layout.SideMargin},{Layout.SideMargin},0,1");
+    }
+
     internal static string TranslationAss(IReadOnlyList<SubtitleCue> cues, string[] translations, bool partial = false)
     {
         SubtitleCue.Validate(cues);
@@ -129,15 +143,15 @@ public sealed partial class MpvPlayer
         var file = new StringBuilder($"""
             [Script Info]
             ScriptType: v4.00+
-            PlayResX: 1280
+            PlayResX: {Layout.CanvasWidth}
             PlayResY: {Layout.CanvasHeight}
             WrapStyle: 0
             ScaledBorderAndShadow: yes
 
             [V4+ Styles]
             Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-            Style: Default,{Layout.Font},{Layout.TargetHeight},&H00F9F8F6,&H00FFFFFF,&H30000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.4,0,2,{Layout.SideMargin},{Layout.SideMargin},0,1
-            Style: Source,{Layout.Font},{Layout.SourceHeight},&H0034EDFF,&H00FFFFFF,&H30000000,&HFF000000,0,0,0,0,100,100,0,0,1,1.15,0,2,{Layout.SideMargin},{Layout.SideMargin},0,1
+            {TranslationStyle("Default", Layout.TargetHeight, Layout.TargetColor, 1.4)}
+            {TranslationStyle("Source", Layout.SourceHeight, Layout.SourceColor, 1.15)}
 
             [Events]
             Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text

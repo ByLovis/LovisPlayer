@@ -40,7 +40,7 @@ internal static class SubtitleTranslationDialog
                 throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥。");
             return options;
         }
-        var selectedModel = AddModelPicker(dialog, app.SubtitleModels, endpoint, password, current.Model,
+        var selectedModel = AddModelPicker(dialog, app, endpoint, password, current.Model,
             () => Validate(new() { Endpoint = endpoint.Text.Trim(), ApiKey = password.Password.Trim() }));
 
         int language = Array.FindIndex(Languages, item => item.Code == current.TargetLanguage);
@@ -53,7 +53,7 @@ internal static class SubtitleTranslationDialog
             .Append("自定义语言…"), index, i => custom.Visibility = i == other ? Visibility.Visible : Visibility.Collapsed);
         var concurrency = Choices(Enumerable.Range(1, 6).Select(i => i == 1 ? "1 · 串行" : $"{i} 路"),
             Math.Clamp(current.Concurrency, 1, 6) - 1, _ => { }, 144);
-        concurrency.ToolTip = "仅用于已有文字字幕。并发越多，请求越密集。遇到限流可调低。";
+        concurrency.ToolTip = "已有字幕和识别字幕共用此上限。并发越多，请求越密集。遇到限流可调低。";
         dialog.Body.Children.Add(Sides(Labeled("目标语言", choices.Space(right: 12)), Labeled("字幕翻译并发数", concurrency)));
         dialog.Body.Children.Add(custom.Space(top: 8));
 
@@ -118,7 +118,7 @@ internal static class SubtitleTranslationDialog
 
     // A provider may implement chat completions but not model discovery. Manual
     // input remains available even when the model is absent from its catalogue.
-    private static Func<string> AddModelPicker(Sheet dialog, SubtitleModelCatalog catalog, TextBox endpoint,
+    private static Func<string> AddModelPicker(Sheet dialog, PlayerServices app, TextBox endpoint,
         PasswordBox password, string initial, Func<SubtitleTranslationOptions> connection)
     {
         var manual = Field(initial, "翻译模型");
@@ -169,10 +169,13 @@ internal static class SubtitleTranslationDialog
             load.IsEnabled = false;
             load.Content = "获取中…";
             note.Visibility = Visibility.Collapsed;
+            long start = Environment.TickCount64;
+            app.Log.Write(DiagnosticEvent.ModelListRequested);
             try
             {
-                var names = await catalog.GetAsync(connection(), operation.Token);
+                var names = await app.SubtitleModels.GetAsync(connection(), operation.Token);
                 if (operation.IsCancellationRequested) return;
+                app.Log.Write(DiagnosticEvent.ModelListLoaded, count: names.Length, elapsedMs: Environment.TickCount64 - start);
                 string selected = Selected();
                 models = names;
                 list.ItemsSource = names.Append("自定义名称…").ToArray();
@@ -186,6 +189,7 @@ internal static class SubtitleTranslationDialog
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 if (operation.IsCancellationRequested) return;
+                app.Log.Write(DiagnosticEvent.ModelListError, elapsedMs: Environment.TickCount64 - start, error: error);
                 note.Foreground = ColorOf("Danger");
                 note.Text = Failure(error);
             }

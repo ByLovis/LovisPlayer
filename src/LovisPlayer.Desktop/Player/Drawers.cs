@@ -265,10 +265,12 @@ internal sealed partial class PlayerWindow
             var session = _session;
             await LeaveTranslationAsync();
             if (session != _session) return;
-            await Engine.CommandAsync("sub-add", file, "select");
+            bool remote = FileLibrary.IsStream(file);
+            if (remote) await Engine.CommandAsync("sub-add", file, "select", SubtitleFile.NetworkTitle);
+            else await Engine.CommandAsync("sub-add", file, "select");
             if (session != _session) return;
             await ShowSubtitlesAsync(true);
-            Message("已载入字幕  " + Path.GetFileName(file));
+            Message(remote ? "已载入网络字幕" : "已载入字幕  " + Path.GetFileName(file));
             ClosePanel();
         });
     }

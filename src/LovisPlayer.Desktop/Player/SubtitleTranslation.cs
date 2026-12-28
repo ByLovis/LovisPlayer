@@ -13,6 +13,8 @@ internal sealed partial class PlayerWindow
     private double _translationProgress;
     private int _pairPosition;
     private IReadOnlyList<PlaybackTrack>? _subtitleDrawerTracks;
+    private (int? Id, int? Stream) _lastSubtitle;
+    private readonly HashSet<int> _decodedTracks = [];
 
     private bool TranslationActive => State.Tracks.Any(t => t.Translated && t.Selected);
     private static PlaybackTrack? TranslationSource(PlaybackSnapshot state)
@@ -24,11 +26,16 @@ internal sealed partial class PlayerWindow
     private void UpdateSubtitleTracks(PlaybackSnapshot state)
     {
         if (_panel == "sub" && _subtitleDrawerTracks != state.Tracks) RefreshSubtitleDrawer();
+        var track = TranslationSource(state);
+        if (state.Started && _lastSubtitle != (track?.Id, track?.FfmpegIndex))
+        {
+            _lastSubtitle = (track?.Id, track?.FfmpegIndex);
+            _app.Log.Write(DiagnosticEvent.SubtitleSelected, state.LoadId, track?.Id, track?.FfmpegIndex, state.Position);
+        }
         if (_subChosen || _session is not { Item.Streams: { TranslateSubtitle: true, SubtitleIndex: >= 0 } choice } session ||
             !state.Started || !SubtitlesEnabled) return;
         // A server can drop a track, remap indices during transcoding, or add sidecars late.
         // Only send the exact stream selected on the detail page, never an automatic fallback.
-        var track = TranslationSource(state);
         bool external = session.Subtitles.Any(s => s.Index == choice.SubtitleIndex);
         if (external && (track?.External != true || session.SubtitleIndex(track) != choice.SubtitleIndex)) return;
         _subChosen = true;
@@ -162,11 +169,57 @@ internal sealed partial class PlayerWindow
 
     private void TranslationProgress(int done, int total)
     {
+        if (done > 0 && total > 1)
+            _app.Log.Write(DiagnosticEvent.TranslationProgress, _loadId, count: done);
         _translationProgress = total == 0 ? 0 : 100d * done / total;
         if (_translationRing == null) return;
         _translationRing.IsIndeterminate = done == 0;
         _translationRing.Value = _translationProgress;
     }
+
+    private async Task<SubtitleCue[]> ExtractAsync(DiagnosticEvent path, long loadId, PlaybackTrack source,
+        double position, double? duration, Func<RelayResponseInfo, CancellationToken, Task<SubtitleCue[]>> read,
+        CancellationToken ct, bool limitWait = false)
+    {
+        var info = new RelayResponseInfo();
+        long start = Environment.TickCount64;
+        _app.Log.Write(path, loadId, source.Id, source.FfmpegIndex, position, duration);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (limitWait) deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var cues = await read(info, deadline.Token);
+            ct.ThrowIfCancellationRequested();
+            _app.Log.Write(DiagnosticEvent.SubtitleExtracted, loadId, source.Id, source.FfmpegIndex,
+                position, duration, cues.Length, info.Status, Environment.TickCount64 - start);
+            return cues;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
+        {
+            bool expired = deadline.IsCancellationRequested;
+            _app.Log.Write(DiagnosticEvent.SubtitleExtractError, loadId, source.Id, source.FfmpegIndex,
+                position, duration, status: info.Status, elapsedMs: Environment.TickCount64 - start,
+                error: expired ? new TimeoutException() : ex, code: (ex as MpvException)?.ErrorCode);
+            if (expired) throw new TimeoutException("等待 Emby 字幕超时。", ex);
+            if (info.Status is >= 400 and var status)
+                throw new ServiceException($"Emby 无法提供此字幕（HTTP {status}）。", (System.Net.HttpStatusCode)status);
+            throw;
+        }
+    }
+
+    private async Task ApplySubtitleLinesAsync(long loadId, PlaybackTrack source, SubtitleCue[] cues,
+        string[] lines, string target, bool partial, CancellationToken ct)
+    {
+        await Engine.ApplyTranslationAsync(loadId, source.Id, cues, lines, target, ct, partial);
+        _app.Log.Write(DiagnosticEvent.TranslationApplied, loadId, source.Id, source.FfmpegIndex, State.Position,
+            count: partial ? lines.Count(line => !string.IsNullOrEmpty(line)) : lines.Length);
+    }
+
+    private Task TranslateWindowsAsync(MediaSession media, PlaybackTrack source, long loadId, byte[] key,
+        TranslationSession translation, bool refresh, Action<string> status, CancellationToken ct) =>
+        media.Ticket == null
+            ? TranslateRemoteAsync(media, source, loadId, key, translation, refresh, status, ct)
+            : TranslateDecodedAsync(source, loadId, key, translation, refresh, status, ct);
 
     private async Task TranslateAsync(MediaSession session, PlaybackTrack source, long loadId, bool refresh,
         CancellationTokenSource operation)
@@ -174,8 +227,10 @@ internal sealed partial class PlayerWindow
         var ct = operation.Token;
         var options = _app.Settings.SubtitleTranslation;
         string uiLanguage = SubtitleTranslationDialog.UiLanguage(this);
-        string target = options.Target(uiLanguage);
+        var translation = new TranslationSession(_app.Translator, options, uiLanguage, _app.SubtitleCache, session);
+        string target = translation.Target;
         string label = SubtitleTranslationDialog.LanguageName(target);
+        _app.Log.Write(DiagnosticEvent.TranslationStarted, loadId, source.Id, source.FfmpegIndex, State.Position);
         void StatusText(string value)
         {
             if (operation != _translation || ct.IsCancellationRequested) return;
@@ -189,60 +244,75 @@ internal sealed partial class PlayerWindow
                 session.EnableSubtitlesForItem();
                 await ShowSubtitlesAsync(true);
             }
-            var external = source.External ? await Engine.ReadExternalSubtitlesAsync(loadId, source.Id, ct) : null;
+            var external = source.External ? await ExtractAsync(DiagnosticEvent.SubtitleExtractExternal,
+                loadId, source, State.Position, null, (_, token) => Engine.ReadExternalSubtitlesAsync(loadId, source.Id, token), ct) : null;
             var key = await SubtitleCache.KeyAsync(session, source, _editionId, target, external, ct);
             var cache = _app.SubtitleCache;
-            if (!source.External && session is { IsRemote: true, Ticket: null })
+            bool canReadWindows = !source.External && session.Ticket?.Transcoding != true &&
+                State.Seekable && State.Duration > 0 && double.IsFinite(State.Duration);
+            if (!source.External && (session is { IsRemote: true, Ticket: null } || _decodedTracks.Contains(source.Id)))
             {
-                if (!State.Seekable || State.Duration <= 0)
+                if (!canReadWindows)
                     throw new InvalidDataException("无法分段读取此直播源的内封轨道，请使用实时字幕翻译。");
                 _translationWindowed = true;
-                await TranslateRemoteAsync(session, source, loadId, key, options, uiLanguage, refresh, StatusText, ct);
+                await TranslateWindowsAsync(session, source, loadId, key, translation, refresh, StatusText, ct);
                 return;
             }
             var result = refresh ? null : await cache.ReadAsync(key, ct);
             bool cached = result != null;
-            byte[]? glossaryKey = null;
-            IReadOnlyDictionary<string, string>? updatedTerms = null;
+            if (cached) _app.Log.Write(DiagnosticEvent.TranslationCacheHit, loadId, source.Id, source.FfmpegIndex);
             if (result == null)
             {
                 options.Validate();
                 StatusText("正在读取字幕…");
-                var cues = external ?? await session.ReadEmbeddedAsync(source, _editionId, ct);
+                SubtitleCue[] cues;
+                bool fallback = canReadWindows && session.Ticket != null && source.FfmpegIndex != null;
+                try
+                {
+                    cues = external ?? await ExtractAsync(session.Ticket == null ? DiagnosticEvent.SubtitleExtractFile :
+                        DiagnosticEvent.SubtitleExtractEmby, loadId, source, State.Position, null,
+                        (info, token) => session.ReadEmbeddedAsync(source, _editionId, token, info), ct, fallback);
+                }
+                catch (Exception ex) when (fallback && !ct.IsCancellationRequested && operation == _translation &&
+                    session == _session && State.LoadId == loadId && TranslationSource(State)?.Id == source.Id &&
+                    ex is InvalidDataException or ServiceException or TimeoutException or HttpRequestException or IOException
+                        or MpvException { ErrorCode: not -2 })
+                {
+                    // Playback may be allowed even when Emby's separate text endpoint cannot remux this track.
+                    // Never retry an AI failure, a canceled attempt or a different track through this path.
+                    _app.Log.Write(DiagnosticEvent.SubtitleFallback, loadId, source.Id, source.FfmpegIndex, State.Position);
+                    _decodedTracks.Add(source.Id);
+                    _translationWindowed = true;
+                    Message("Emby 未能提供整轨字幕，已改用播放中解出的字幕");
+                    await TranslateWindowsAsync(session, source, loadId, key, translation, refresh, StatusText, ct);
+                    return;
+                }
                 StatusText($"正在翻译为{label} · 0 / {cues.Length} 句");
                 Message($"正在翻译为{label}，优先显示当前对白");
-                glossaryKey = SubtitleCache.GlossaryKey(session.Item, options, target);
-                var glossary = glossaryKey == null ? null : await cache.ReadGlossaryAsync(glossaryKey, ct);
-                var context = options.IncludeContext ? new SubtitleContext(session.SubtitleContext(), glossary) : null;
                 long published = 0;
                 int lastFocus = -1;
-                async Task Publish(string[] lines, int done)
+                async Task Publish(string[] lines, int done, bool partial)
                 {
                     ct.ThrowIfCancellationRequested();
                     TranslationProgress(done, cues.Length);
                     StatusText($"正在翻译为{label} · {done} / {cues.Length} 句");
                     // Keep a known good translation visible during an explicit refresh.
-                    if (refresh && TranslationActive) return;
+                    if (partial && refresh && TranslationActive) return;
                     int position = SubtitleClock();
                     int focus = Array.FindIndex(cues, c => c.EndMs > position);
                     bool ready = focus >= 0 && lines[focus].Length > 0;
                     // Keep the playhead immediate, pace background swaps without dropping
                     // a completed batch when the following HTTP request is slow.
                     long gap = Environment.TickCount64 - published;
-                    if (published != 0 && (!ready || lastFocus == focus) && gap < 250)
+                    if (partial && published != 0 && (!ready || lastFocus == focus) && gap < 250)
                         await Task.Delay(250 - (int)gap, ct);
-                    await Engine.ApplyTranslationAsync(loadId, source.Id, cues, lines, target, ct, partial: true);
+                    await ApplySubtitleLinesAsync(loadId, source, cues, lines, target, partial, ct);
                     lastFocus = ready ? focus : -1;
                     published = Environment.TickCount64;
                 }
-                var translation = await _app.Translator.TranslateProgressiveAsync(options, uiLanguage, cues, context,
-                    SubtitleClock, Publish, ct);
-                ct.ThrowIfCancellationRequested();
-                result = new(cues, translation.Lines);
-                updatedTerms = translation.Glossary;
+                result = await translation.TranslateAsync(cues, SubtitleClock, Publish, ct);
             }
-            ct.ThrowIfCancellationRequested();
-            await Engine.ApplyTranslationAsync(loadId, source.Id, result.Source, result.Translations, target, ct);
+            else await ApplySubtitleLinesAsync(loadId, source, result.Source, result.Translations, target, false, ct);
             ct.ThrowIfCancellationRequested();
             string summary = cached ? "已使用本地译文" : refresh ? "译文已刷新" : "翻译完成并已缓存";
             // A rejected track must not replace the previous cache. A failed disk write,
@@ -252,8 +322,6 @@ internal sealed partial class PlayerWindow
                 try
                 {
                     await cache.WriteAsync(key, result, ct);
-                    if (glossaryKey != null && updatedTerms is { Count: > 0 })
-                        await cache.WriteGlossaryAsync(glossaryKey, updatedTerms, ct);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                 {
@@ -264,10 +332,15 @@ internal sealed partial class PlayerWindow
             StatusText($"{label} · {summary} · {result.Source.Length} 句");
             Message($"{summary} · {label}");
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested || session != _session) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || session != _session)
+        {
+            _app.Log.Write(DiagnosticEvent.TranslationCanceled, loadId, source.Id, source.FfmpegIndex);
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             if (operation != _translation || ct.IsCancellationRequested) return;
+            _app.Log.Write(DiagnosticEvent.TranslationError, loadId, source.Id, source.FfmpegIndex, State.Position,
+                error: error, code: (error as MpvException)?.ErrorCode);
             if (_translationWindowed && TranslationActive)
             {
                 // A partial time window must never hide the source for the rest of the movie.

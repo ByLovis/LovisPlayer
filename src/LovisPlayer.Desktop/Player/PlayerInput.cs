@@ -113,15 +113,16 @@ internal sealed partial class PlayerWindow
 
     private void OpenStream(bool append)
     {
-        if (Prompt(() => MediaPicker.Stream(_ui, append)) is { } link) OpenAdditional([link], append);
+        if (Prompt(() => MediaPicker.Stream(_ui, _app.Settings.KeepHistory, append)) is { } link)
+            OpenAdditional([link.Address], append, link.Remember);
     }
 
-    internal void OpenAdditional(IEnumerable<string> paths, bool append = false)
+    internal void OpenAdditional(IEnumerable<string> paths, bool append = false, bool rememberStream = false)
     {
         Run(async () =>
         {
             _openingMedia++;
-            try { await ImportAsync(paths, append); }
+            try { await ImportAsync(paths, append, rememberStream); }
             finally
             {
                 _openingMedia--;
@@ -130,13 +131,13 @@ internal sealed partial class PlayerWindow
         });
     }
 
-    private async Task ImportAsync(IEnumerable<string> paths, bool append)
+    private async Task ImportAsync(IEnumerable<string> paths, bool append, bool rememberStream)
     {
         // A failed item's cancellation token is already signalled. Allow a fresh open
         // from the error screen while still rejecting a late result after a switch.
         var original = _itemLife;
         var lifetime = _error ? CancellationToken.None : original?.Token ?? CancellationToken.None;
-        var request = await OpenRequest.ParseAsync(paths, lifetime);
+        var request = await OpenRequest.ParseAsync(paths, lifetime, rememberStream);
         while (_prompt is { } prompt) await prompt.Task.WaitAsync(lifetime);
         lifetime.ThrowIfCancellationRequested();
         if (_closing || !ReferenceEquals(original, _itemLife)) return;
@@ -176,7 +177,7 @@ internal sealed partial class PlayerWindow
         switch (key)
         {
             case Key.O when Keyboard.Modifiers == ModifierKeys.Control: OpenFiles(false); break;
-            case Key.L when Keyboard.Modifiers == ModifierKeys.Control: OpenStream(false); break;
+            case Key.L or Key.U when Keyboard.Modifiers == ModifierKeys.Control: OpenStream(false); break;
             case Key.Escape:
                 if (_pinned) SetPinned(false);
                 else if (_panel != null) ClosePanel();
@@ -271,6 +272,7 @@ internal sealed partial class PlayerWindow
         var state = State;
         _session?.TrackSeek(seconds, state.RestartCount, manual);
         var request = _pendingSeek = new PendingSeek(seconds, Now, state.Position, state.RestartCount);
+        _app.Log.Write(DiagnosticEvent.PlaybackSeek, state.LoadId, position: seconds);
         _updating = true;
         try { ShowPosition(seconds); }
         finally { _updating = false; }

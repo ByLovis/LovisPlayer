@@ -9,7 +9,7 @@ public sealed record SubtitleContext(string? Background, IReadOnlyDictionary<str
 public sealed record SubtitleTranslation(string[] Lines, IReadOnlyDictionary<string, string> Glossary);
 
 /// <summary>Bounded, playhead-aware translation. Only explicitly selected subtitle text and context cross the wire.</summary>
-public sealed class SubtitleTranslator(HttpClient http)
+public sealed class SubtitleTranslator(HttpClient http, DiagnosticLog? log = null)
 {
     private const int BatchSize = 60;
     private const int BatchCharacters = 4000;
@@ -97,7 +97,8 @@ public sealed class SubtitleTranslator(HttpClient http)
         if (focus == cues.Count - 1 && cues[focus].EndMs <= position) focus = 0;
         for (int start = 0; start < cues.Count;)
         {
-            int size = publish == null ? BatchSize : start == focus && cues.Count > 4 ? 2 : 32;
+            bool urgent = start == focus && cues.Count > 4 && (long)position + 3000 >= cues[focus].StartMs;
+            int size = publish == null ? BatchSize : urgent ? 2 : 32;
             int end = Math.Min(start + size, start < focus ? focus : cues.Count);
             int length = cues[start].Text.Length, i = start + 1;
             while (i < end && (length += cues[i].Text.Length) <= BatchCharacters) i++;
@@ -234,12 +235,16 @@ public sealed class SubtitleTranslator(HttpClient http)
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            long started = Environment.TickCount64;
+            int? status = null;
             try
             {
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
                     .ConfigureAwait(false);
+                status = (int)response.StatusCode;
                 if (!response.IsSuccessStatusCode)
                 {
+                    log?.Write(DiagnosticEvent.TranslationRequest, status: status, elapsedMs: Environment.TickCount64 - started);
                     var code = response.StatusCode;
                     var retry = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1 << attempt);
                     if (attempt < 2 && retry.TotalSeconds <= 10 &&
@@ -260,11 +265,21 @@ public sealed class SubtitleTranslator(HttpClient http)
                     throw new ServiceException($"{hint}（HTTP {(int)code}）。", code);
                 }
                 await response.Content.LoadIntoBufferAsync(1024 * 1024, deadline.Token).ConfigureAwait(false);
-                return await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
+                var content = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
+                log?.Write(DiagnosticEvent.TranslationRequest, status: status, elapsedMs: Environment.TickCount64 - started);
+                return content;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                log?.Write(DiagnosticEvent.TranslationRequest, status: status,
+                    elapsedMs: Environment.TickCount64 - started, error: new TimeoutException());
                 throw new ServiceException("翻译服务请求超时，请稍后重试。");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException)
+            {
+                log?.Write(DiagnosticEvent.TranslationRequest, status: status,
+                    elapsedMs: Environment.TickCount64 - started, error: ex);
+                throw;
             }
         }
     }

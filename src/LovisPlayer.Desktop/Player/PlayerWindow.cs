@@ -323,6 +323,8 @@ internal sealed partial class PlayerWindow : Window
             await ReleaseItemAsync(_completed);
             ct.ThrowIfCancellationRequested();
             _completed = false;
+            long opening = Environment.TickCount64;
+            _app.Log.Write(DiagnosticEvent.PlaybackOpening);
             var (session, start) = await OpenEntryAsync(entry, ct);
             ct.ThrowIfCancellationRequested();
             _loadId = State.LoadId;
@@ -334,6 +336,8 @@ internal sealed partial class PlayerWindow : Window
                 return;
             }
             _pendingEnd = null;
+            _app.Log.Write(DiagnosticEvent.PlaybackStarted, _loadId, position: start, duration: State.Duration,
+                elapsedMs: Environment.TickCount64 - opening);
             _ui.Status.Visibility = Visibility.Collapsed;
             _audioDelay = _subtitleDelay = 0;
             await Engine.SetAsync("audio-delay", "0");
@@ -357,7 +361,7 @@ internal sealed partial class PlayerWindow : Window
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             var code = _session?.LastHttpError;
-            FailCurrent(code != null ? $"服务器未能提供视频流 (HTTP {code})。请检查账号权限或链接是否过期。" : Failure(ex));
+            FailCurrent(code != null ? $"服务器未能提供视频流 (HTTP {code})。请检查账号权限或链接是否过期。" : Failure(ex), ex);
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         finally { _transition.Release(); }
@@ -567,8 +571,10 @@ internal sealed partial class PlayerWindow : Window
         else Finish();
     }
 
-    private void FailCurrent(string reason)
+    private void FailCurrent(string reason, Exception? error = null)
     {
+        _app.Log.Write(DiagnosticEvent.PlaybackError, State.LoadId, position: State.Position,
+            status: _session?.LastHttpError, code: (error as MpvException)?.ErrorCode, error: error);
         _videoGlass?.Sync(null);
         if (_pinned) SetPinned(false, remember: false);
         _loading = false;
@@ -623,6 +629,9 @@ internal sealed partial class PlayerWindow : Window
     private async Task ReleaseItemAsync(bool finished)
     {
         if (_session is not { } previous) return;
+        _app.Log.Write(DiagnosticEvent.PlaybackStopped, State.LoadId, position: State.Position, duration: State.Duration);
+        _decodedTracks.Clear();
+        _lastSubtitle = default;
         _session = null;
         // Queue the native stop before a profile write, network request or relay shutdown.
         var stop = _mpv?.StopAsync() ?? Task.CompletedTask;

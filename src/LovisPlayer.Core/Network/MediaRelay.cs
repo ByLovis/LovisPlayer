@@ -8,6 +8,14 @@ using System.Text.RegularExpressions;
 
 namespace LovisPlayer.Core;
 
+/// <summary>Latest upstream status for a single registered resource. A relay failure uses 502 or 504.</summary>
+public sealed class RelayResponseInfo
+{
+    private int _status;
+    public int? Status => Volatile.Read(ref _status) is > 0 and var code ? code : null;
+    internal void Record(int status) => Volatile.Write(ref _status, status);
+}
+
 /// <summary>
 /// Short-lived, IPv4 loopback-only media bridge. mpv gets an opaque URL, never the account's
 /// HTTP headers. Only registered resource paths are accepted. No directory or forward proxy.
@@ -21,7 +29,8 @@ public sealed partial class MediaRelay : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _connections = new(16);
     // Root registrations remain valid for the session. Only derived playlist entries can be evicted.
-    private readonly record struct FileEntry(WebMedia Source, bool Subtitle, RenewableLink? Link = null);
+    private readonly record struct FileEntry(WebMedia Source, bool Subtitle, RenewableLink? Link = null,
+        RelayResponseInfo? Response = null);
     private readonly Dictionary<string, FileEntry> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<LinkKey, LinkedListNode<LinkEntry>> _derived = [];
     private readonly LinkedList<LinkEntry> _recent = new();
@@ -71,13 +80,27 @@ public sealed partial class MediaRelay : IAsyncDisposable
         _loop = ListenAsync(_stop.Token);
     }
 
-    public string Register(WebMedia file, string? extension = null, bool subtitle = false)
-        => Register(file, extension, subtitle, null);
+    public string Register(WebMedia file, string? extension = null, bool subtitle = false, RelayResponseInfo? response = null)
+        => Register(file, extension, subtitle, null, response);
 
-    public string RegisterFile(FileResource resource, string? extension = null, bool subtitle = false)
-        => Register(new WebMedia(new Uri(resource.Address), resource.Headers), extension, subtitle, resource.Renew);
+    // Each extraction owns its status and transient route. An auxiliary seek must not change
+    // the active video's error or keep old registrations alive for an entire movie.
+    public async Task<T> ReadTrackAsync<T>(WebMedia file, string? extension, RelayResponseInfo? response,
+        Func<string, Task<T>> read)
+    {
+        string address = Register(file, extension, subtitle: true, response: response);
+        try { return await read(address).ConfigureAwait(false); }
+        finally
+        {
+            lock (_files) _files.Remove(new Uri(address).AbsolutePath);
+        }
+    }
 
-    private string Register(WebMedia file, string? extension, bool subtitle, Func<CancellationToken, Task<Uri>>? renew)
+    public string RegisterFile(FileResource resource, string? extension = null, bool subtitle = false, RelayResponseInfo? response = null)
+        => Register(new WebMedia(new Uri(resource.Address), resource.Headers), extension, subtitle, resource.Renew, response);
+
+    private string Register(WebMedia file, string? extension, bool subtitle, Func<CancellationToken, Task<Uri>>? renew,
+        RelayResponseInfo? response)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!Endpoints.IsWeb(file.Address) || file.Address.UserInfo.Length > 0)
@@ -87,7 +110,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
         var snapshot = new WebMedia(SourceLinks.WithoutEmbyToken(file.Address, headers), headers);
         var link = renew == null ? null : new RenewableLink(snapshot, renew);
         lock (_files)
-            return $"http://{_authority}{AddFile(new(snapshot, subtitle, link), extension)}";
+            return $"http://{_authority}{AddFile(new(snapshot, subtitle, link, response), extension)}";
     }
 
     // The player keeps its loopback URL and byte offset even when the signed upstream link expires.
@@ -187,19 +210,22 @@ public sealed partial class MediaRelay : IAsyncDisposable
         using (client)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop))
         {
-            bool sent = false;
-            Task? disconnect = null;
+            bool sent = false, subtitle = false;
+            RelayResponseInfo? info = null;
+            Task<bool>? disconnect = null;
             try
             {
                 var stream = client.GetStream();
                 client.NoDelay = true;
                 deadline.CancelAfter(TimeSpan.FromSeconds(8));
                 var input = await ReadRequestAsync(stream, deadline.Token).ConfigureAwait(false);
-                if (input == null || Find(input.Path) is not { Source: var file, Subtitle: var subtitle, Link: var link })
+                if (input == null || Find(input.Path) is not { Source: var file, Link: var link } entry)
                 {
                     await FailAsync(stream, 404, deadline.Token).ConfigureAwait(false);
                     return;
                 }
+                subtitle = entry.Subtitle;
+                info = entry.Response;
                 deadline.CancelAfter(TimeSpan.FromSeconds(30));
                 disconnect = WatchDisconnectAsync(stream, deadline);
                 if (link != null) file = link.Current;
@@ -233,9 +259,11 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 }
                 using var response = fetched.Response;
                 int code = (int)response.StatusCode;
+                info?.Record(code);
                 if (!response.IsSuccessStatusCode)
                 {
-                    Volatile.Write(ref _lastError, code);
+                    if (!subtitle) Volatile.Write(ref _lastError, code);
+                    sent = true;
                     await FailAsync(stream, code, deadline.Token, response.Content.Headers.ContentRange).ConfigureAwait(false);
                     return;
                 }
@@ -275,11 +303,17 @@ public sealed partial class MediaRelay : IAsyncDisposable
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
-                // Seeks close the previous socket. Avoid recording media URLs in exception logs.
-                if (!sent && !stop.IsCancellationRequested)
+                // A seek or cancellation by the decoder closes the socket. Only upstream timeouts are 504s.
+                if (stop.IsCancellationRequested ||
+                    (deadline.IsCancellationRequested && disconnect != null && await disconnect.ConfigureAwait(false))) return;
+                bool timeout = deadline.IsCancellationRequested || e is OperationCanceledException or TimeoutException ||
+                    e.InnerException is TimeoutException;
+                int code = timeout ? 504 : 502;
+                if (!sent || timeout) info?.Record(code);
+                if (!sent)
                 {
-                    if (!deadline.IsCancellationRequested) Volatile.Write(ref _lastError, 502);
-                    try { await FailAsync(client.GetStream(), 502, stop).ConfigureAwait(false); }
+                    if (!subtitle && !deadline.IsCancellationRequested) Volatile.Write(ref _lastError, code);
+                    try { await FailAsync(client.GetStream(), code, stop).ConfigureAwait(false); }
                     catch (Exception err) when (err is IOException or SocketException or InvalidOperationException or OperationCanceledException) { }
                 }
             }
@@ -322,12 +356,14 @@ public sealed partial class MediaRelay : IAsyncDisposable
 
     // One GET or HEAD per socket. A seek closes the old socket while upstream may still be waiting
     // for data. Observe that disconnect without waiting for the next outgoing write or idle timer.
-    private static async Task WatchDisconnectAsync(NetworkStream stream, CancellationTokenSource lifetime)
+    private static async Task<bool> WatchDisconnectAsync(NetworkStream stream, CancellationTokenSource lifetime)
     {
         try { await stream.ReadAsync(new byte[1], lifetime.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException) { return false; }
         catch (Exception e) when (e is SocketException or IOException or ObjectDisposedException) { }
+        if (lifetime.IsCancellationRequested) return false;
         await lifetime.CancelAsync().ConfigureAwait(false);
+        return true;
     }
 
     private sealed record Input(string Path, bool Head, RangeHeaderValue? Range);

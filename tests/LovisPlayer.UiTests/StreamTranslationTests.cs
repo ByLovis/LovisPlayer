@@ -13,7 +13,7 @@ namespace LovisPlayer.UiTests;
 internal static partial class Program
 {
     // This is a pass-through counter, with no synthetic responses or response logging.
-    private sealed class LiveCalls() : DelegatingHandler(new SocketsHttpHandler
+    private sealed class LiveCalls(int limit) : DelegatingHandler(new SocketsHttpHandler
     {
         UseCookies = false,
         AllowAutoRedirect = false
@@ -25,7 +25,7 @@ internal static partial class Program
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             if (request.RequestUri?.AbsoluteUri != SubtitleTranslationOptions.OpenAiBase + "/chat/completions" ||
-                Interlocked.Increment(ref Sent) > 5) throw new TestFailure("Unexpected destination or live call limit.");
+                Interlocked.Increment(ref Sent) > limit) throw new TestFailure("Unexpected destination or live call limit.");
             int active = Interlocked.Increment(ref _running);
             Peak = Math.Max(active, Peak);
             try
@@ -47,12 +47,31 @@ internal static partial class Program
         var root = Directory.CreateTempSubdirectory("LovisPlayer-stream-");
         try
         {
-            var calls = new LiveCalls();
+            int limit = mode == "--speech-ahead" ? 9 : 5;
+            var calls = new LiveCalls(limit);
             using var app = new PlayerServices(root.FullName, translationHttp: new(calls));
             app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false, BufferMb = 32 };
             app.Settings.KeepHistory = app.Settings.ReportProgress = app.Settings.Danmaku.Enabled = false;
-            app.Settings.SubtitleTranslation = new() { Endpoint = SubtitleTranslationOptions.OpenAiBase, TargetLanguage = "zh-CN" };
-            var player = new PlayerWindow(app, [new PlayItem("Remote subtitles", url) { IsTest = true }], 0)
+            app.Settings.SubtitleTranslation = new()
+            {
+                Endpoint = SubtitleTranslationOptions.OpenAiBase,
+                TargetLanguage = "zh-CN",
+                IncludeContext = false
+            };
+            PlayItem item = new("Remote subtitles", url);
+            if (mode is "--emby" or "--emby-audio")
+            {
+                // Opt-in only. Read a single pre-authorized server, device and episode via stdin.
+                // Do not sign in, persist the source, report position or send artwork/metadata to the AI.
+                var server = System.Text.Json.JsonSerializer.Deserialize<LibrarySource>(Console.ReadLine() ?? "");
+                if (server is not { Kind: SourceKind.Emby, Secret.Length: > 0 } || server.Address != url)
+                    throw new TestFailure("Expected one authorized Emby source.");
+                app.Settings.DeviceId = Console.ReadLine() ?? throw new TestFailure("Device required.");
+                string id = Console.ReadLine() ?? throw new TestFailure("Media selection required.");
+                item = new("Emby source", id, server);
+                app.Settings.Player.SubtitlePosition = 100;
+            }
+            var player = new PlayerWindow(app, [item with { IsTest = true }], 0)
             {
                 Width = 1080,
                 Height = 702,
@@ -105,6 +124,15 @@ internal static partial class Program
                 await Wait(() => player.State.Paused && !player.State.Seeking && Math.Abs(player.State.Position - at) < .2 &&
                     player.State.Tracks.Any(t => t.Id == sid && t.Type == "sub" && t.Selected), "subtitle selection");
                 Console.WriteLine($"  Remote subtitle {sid}, paused at {at}s, duration {player.State.Duration:F1}s.");
+                if (mode == "--emby")
+                {
+                    var original = await engine.GetAsync("sub-text/ass-full");
+                    var selected = player.State.Tracks.Single(t => t.Type == "sub" && t.Id == sid);
+                    bool top = original?.Contains(@"\an8", StringComparison.Ordinal) == true;
+                    Console.WriteLine($"  Stream index {selected.FfmpegIndex}, external {selected.External}, authored top alignment {top}.");
+                    var observed = await engine.ReadDecodedSubtitlesAsync(player.State.LoadId, sid, CancellationToken.None);
+                    Console.WriteLine($"  Already decoded {observed.Length} subtitle cues. Range {observed.FirstOrDefault()?.StartMs} - {observed.LastOrDefault()?.EndMs} ms.");
+                }
                 player.Reveal();
                 Fire(ui.Subtitle);
                 if (speechModel != null)
@@ -118,6 +146,29 @@ internal static partial class Program
                     var code = player.State.Tracks.Single(t => t.Type == "audio" && t.Selected).Language;
                     if (code == "ita") language.SelectedIndex = language.Items.IndexOf("意大利语");
                     Fire(Control<Button>("开启实时字幕"));
+                    if (mode == "--emby-audio")
+                    {
+                        await Wait(() => Control<TextBlock>("实时字幕状态").Text.Contains("已识别至") ||
+                            FindButtons(ui, "改用播放声音识别").Any(), "audio recognition or recovery action");
+                        if (!FindButtons(ui, "改用播放声音识别").Any() && at + 96 < player.State.Duration)
+                        {
+                            int next = at + 60;
+                            int boundary = (next / CaptionCache.WindowSeconds + 2) * CaptionCache.WindowSeconds;
+                            await engine.CommandAsync("seek", next.ToString(), "absolute+exact");
+                            await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - next) < .3 &&
+                                (Control<TextBlock>("实时字幕状态").Text.Contains(Format.Time(boundary)) ||
+                                 FindButtons(ui, "改用播放声音识别").Any()), "recognition after seek");
+                        }
+                        bool denied = FindButtons(ui, "改用播放声音识别").Any();
+                        if (denied && !Control<TextBlock>("实时字幕状态").Text.Contains("HTTP"))
+                            throw new TestFailure("Audio extraction failed without a server status.");
+                        if (calls.Sent != 0 || !player.State.Started || !player.State.Muted)
+                            throw new TestFailure("Audio recognition changed playback or submitted text.");
+                        await DiagnosticLogChecks.PrintStagesAsync(app.Log);
+                        Console.WriteLine(denied ? "PASS  Server refusal identified and manual playback audio option offered." :
+                            "PASS  Real Emby audio pre-read and speech recognition.");
+                        return;
+                    }
                     await Wait(() => Control<TextBlock>("实时字幕状态").Text.Contains("已识别至"), "speech prefetch");
                     if (calls.Sent != 0) throw new TestFailure("Speech sent without opt-in.");
                     Control<CheckBox>("实时字幕翻译").IsChecked = true;
@@ -145,6 +196,40 @@ internal static partial class Program
                     player.Width = 800;
                     await Wait(() => target.FontSize < firstSize * .85, "picture-relative speech scale");
                     Console.WriteLine($"PASS  Real speech, translation, fixed placement, scaled text {firstSize:F1} -> {target.FontSize:F1} DIP.");
+                    if (mode == "--speech-ahead")
+                    {
+                        await engine.SetAsync("pause", "no");
+                        var timer = Stopwatch.StartNew();
+                        int recognized = 0, translated = 0;
+                        while (translated < 4 || recognized < 4)
+                        {
+                            if (timer.Elapsed.TotalSeconds > 60 || calls.Sent > limit)
+                                throw new TestFailure("Speech did not advance beyond the former three-window limit.");
+                            await Task.Delay(250);
+                            await app.Log.FlushAsync();
+                            int current = (int)(player.State.Position / CaptionCache.WindowSeconds);
+                            foreach (string file in Directory.EnumerateFiles(app.Log.DirectoryPath, "events-*.jsonl"))
+                            {
+                                using var input = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                                using var reader = new StreamReader(input);
+                                while (reader.ReadLine() is { } line)
+                                {
+                                    using var row = System.Text.Json.JsonDocument.Parse(line);
+                                    var data = row.RootElement;
+                                    if (!data.TryGetProperty("position", out var position)) continue;
+                                    int horizon = 1 + (int)(position.GetDouble() / CaptionCache.WindowSeconds) - current;
+                                    switch (data.GetProperty("event").GetString())
+                                    {
+                                        case "SpeechRecognized": recognized = Math.Max(recognized, horizon); break;
+                                        case "SpeechTranslated": translated = Math.Max(translated, horizon); break;
+                                    }
+                                }
+                            }
+                        }
+                        await engine.SetAsync("pause", "yes");
+                        Console.WriteLine($"PASS  Live recognition and translation reached {recognized} and {translated} windows, {calls.Sent} calls.");
+                    }
+                    await DiagnosticLogChecks.RunAsync(app.Log, root.FullName);
                     return;
                 }
                 void Enable(bool value) => Control<CheckBox>("在线字幕翻译").IsChecked = value;
@@ -163,18 +248,21 @@ internal static partial class Program
                         if (status.StartsWith("正在") || status.StartsWith("简体中文"))
                             Console.WriteLine($"  {elapsed.Elapsed.TotalSeconds:F2}s  {status}");
                         else if (status.Contains("没有对白")) throw new TestFailure("No dialogue in chosen section.");
-                        else if (status.Length > 0)
+                        else if (status.Length > 0 && !status.Contains("已翻译"))
                             throw new TestFailure("Translation stopped at " + elapsed.Elapsed.TotalSeconds.ToString("F1") + "s.");
                     }
                     if (Active() && first < 0) first = elapsed.Elapsed.TotalSeconds;
-                    return Active() && status.Contains(sidecar ? "翻译完成并已缓存" : "已翻译");
+                    return Active() && (status.Contains(sidecar ? "翻译完成并已缓存" : "已翻译") ||
+                        mode == "--emby" && status.StartsWith("正在翻译") && !status.Contains("跟随播放"));
                 }, "first translated section");
                 double total = elapsed.Elapsed.TotalSeconds;
                 if (first < 0 || !player.State.Paused || Math.Abs(player.State.Position - at) > .2 ||
                     await engine.GetAsync("secondary-sub-visibility") != "no" || await engine.GetAsync("secondary-sid") != sid.ToString())
                     throw new TestFailure("Source visibility, position or paused state changed.");
                 Console.WriteLine($"  First publication {first:F2}s, section complete {total:F2}s, requests {calls.Sent}, peak {calls.Peak}.");
-                if (calls.Peak < 2 || calls.Peak > 3 || first >= total) throw new TestFailure("No progressive or concurrent translation.");
+                bool wholeTrack = mode == "--emby" && !Status().Contains("跟随播放");
+                if (calls.Peak < 2 || calls.Peak > 3 || !wholeTrack && first >= total)
+                    throw new TestFailure("No progressive or concurrent translation.");
                 var text = await engine.GetAsync("sub-text");
                 if (text?.Any(c => c is >= '\u4e00' and <= '\u9fff') != true)
                     throw new TestFailure("No Chinese text at the selected playhead.");
@@ -211,13 +299,39 @@ internal static partial class Program
                 Enable(false);
                 await Wait(() => !Active(), "source restore");
                 if (await engine.GetAsync("sid") != sid.ToString()) throw new TestFailure("Original subtitle not restored.");
+                if (mode == "--emby")
+                {
+                    await DiagnosticLogChecks.PrintStagesAsync(app.Log);
+                    if (wholeTrack)
+                    {
+                        Console.WriteLine("PASS  Real Emby full-track extraction, partial translation and original restoration.");
+                        return;
+                    }
+                }
                 int sent = calls.Sent;
                 Enable(true);
                 await Wait(() => Active() && Status().Contains("已使用本地译文"), "section cache");
                 if (calls.Sent != sent) throw new TestFailure("Translation cache unexpectedly called API.");
+                if (mode == "--emby" && at + 80 < player.State.Duration)
+                {
+                    int next = at + 41;
+                    await engine.CommandAsync("seek", next.ToString(), "absolute+exact");
+                    await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - next) < .3 &&
+                        Active() && Status().Contains("已翻译"), "following decoded subtitle seek");
+                    if (calls.Sent <= sent || await engine.GetAsync("sub-text") is not { Length: > 0 } nextText ||
+                        !nextText.Any(c => c is >= '\u4e00' and <= '\u9fff'))
+                        throw new TestFailure("Missing translated dialogue after seek.");
+                    Console.WriteLine($"PASS  Decoded subtitle seek and resumed translation. {calls.Sent} requests total.");
+                }
                 Enable(false);
                 await Wait(() => !Active(), "deactivation");
-                Console.WriteLine("PASS  Direct network playback, genuine translation, progressive rendering, original restoration, scoped cache.");
+                await DiagnosticLogChecks.RunAsync(app.Log, root.FullName);
+                Console.WriteLine("PASS  Network playback, genuine translation, progressive rendering, original restoration, scoped cache.");
+            }
+            catch
+            {
+                await DiagnosticLogChecks.PrintStagesAsync(app.Log);
+                throw;
             }
             finally
             {

@@ -148,7 +148,16 @@ public partial class MainWindow
                 new SettingsGroup("软件更新",
                     new SettingItem("检查更新 版本 发布页 GitHub Releases ByLovis LovisPlayer", UpdateSettings),
                     Toggle("启动时检查更新", "启动后向 GitHub 查询正式版，每 24 小时最多自动检查一次。仅提示，不自动下载。",
-                        Options.AutoCheckUpdates, SetAutoCheckUpdates)))
+                        Options.AutoCheckUpdates, SetAutoCheckUpdates)),
+                new SettingsGroup("诊断日志",
+                    Toggle("记录诊断日志", "仅在本机记录运行状态和错误，最多保留 4 MiB。不会记录片名、地址、密钥或字幕内容。",
+                        Options.DiagnosticLoggingEnabled, enabled =>
+                        {
+                            Options.DiagnosticLoggingEnabled = _app.Log.Enabled = enabled;
+                            if (enabled) _app.Log.Write(DiagnosticEvent.LoggingEnabled);
+                        }),
+                    Setting("管理日志", "可导出 ZIP 用于反馈。日志不会自动上传。", LogActions,
+                        "打开日志文件夹 导出日志 清除日志 清理 排查 故障 诊断 日志 log")))
         ];
     }
 

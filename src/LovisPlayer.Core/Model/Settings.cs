@@ -24,6 +24,7 @@ public sealed class PlayerSettings
     public bool ReportProgress { get; set; } = true;
     public bool HideWatched { get; set; }
     public bool AutoCheckUpdates { get; set; }
+    public bool DiagnosticLoggingEnabled { get; set; } = true;
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }
     public string? LatestReleaseVersion { get; set; }
     // Null follows the viewport until the first explicit choice. Old true values now keep icons visible.

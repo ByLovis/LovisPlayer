@@ -91,6 +91,12 @@ internal sealed class Sheet : Window
 
     public void Hint(string text) => Body.Children.Add(Txt(text, 13, "Muted", wrap: true).Space(top: 8, bottom: 4));
 
+    internal void ShowError(string message)
+    {
+        _error.Text = message;
+        _error.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     public void Submit(string label, Func<CancellationToken, Task> accept, bool destructive = false)
     {
         var cancel = Btn("取消", Close, "SoftAction");
@@ -115,8 +121,7 @@ internal sealed class Sheet : Window
             catch (Exception error)
             {
                 if (_closed) return;
-                _error.Text = Failure(error);
-                _error.Visibility = Visibility.Visible;
+                ShowError(Failure(error));
                 ok.Content = label;
                 ok.IsEnabled = Body.IsEnabled = true;
             }
