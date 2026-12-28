@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using LovisPlayer.Core;
 using Layout = LovisPlayer.Playback.BilingualSubtitleLayout;
@@ -8,15 +10,15 @@ namespace LovisPlayer.Playback;
 
 public sealed partial class MpvPlayer
 {
-    private sealed record SubtitlePair(int Id, int SourceId, Dictionary<string, string> Original);
+    private sealed record SubtitlePair(int Id, int SourceId, Dictionary<string, string> Original,
+        string Language, byte[] Digest);
     private bool? _hasSubtitleLines;
 
     public Task<SubtitleCue[]> ReadDecodedSubtitlesAsync(long loadId, int sourceId, CancellationToken ct) => Invoke(() =>
     {
         ct.ThrowIfCancellationRequested();
-        var load = RequireSubtitle(loadId, sourceId);
-        bool secondary = load.Translation != null;
-        var cues = SubtitleReader.Lines(_handle, secondary, allowEmpty: true);
+        RequireSubtitle(loadId, sourceId);
+        var cues = SubtitleReader.Lines(_handle, allowEmpty: true);
         if (cues.Length != 0)
         {
             _hasSubtitleLines = true;
@@ -28,7 +30,7 @@ public sealed partial class MpvPlayer
         _hasSubtitleLines ??= Native.Read(_handle, "property-list", node =>
             node.ConvertArray((item, _) => item.Text).Contains("sub-lines"));
         if (_hasSubtitleLines == false || !Native.Flag(_handle, "seeking") &&
-            !string.IsNullOrWhiteSpace(Native.Get(_handle, secondary ? "secondary-sub-text" : "sub-text")))
+            !string.IsNullOrWhiteSpace(Native.Get(_handle, "sub-text")))
             throw new NotSupportedException("播放内核无法提供当前字幕的时间轴。");
         return cues;
     });
@@ -36,19 +38,19 @@ public sealed partial class MpvPlayer
     public Task<SubtitleCue[]> ReadExternalSubtitlesAsync(long loadId, int sourceId, CancellationToken ct) => Invoke(() =>
     {
         ct.ThrowIfCancellationRequested();
-        var load = RequireSubtitle(loadId, sourceId);
+        RequireSubtitle(loadId, sourceId);
         if (!_state.Tracks.Any(t => t.Type == "sub" && t.Id == sourceId && t.External))
             throw new InvalidDataException("无法读取这条外挂字幕。");
-        // External text demuxers preload the entire track. During refresh the original is secondary.
-        return SubtitleReader.Lines(_handle, load.Translation != null);
+        // External text demuxers preload the entire track.
+        return SubtitleReader.Lines(_handle);
     });
 
     private LoadRequest RequireSubtitle(long loadId, int sourceId)
     {
         if (!_state.Loaded || _state.LoadId != loadId || _current is not { } load ||
             !int.TryParse(Native.Get(_handle, "sid"), out int sid) ||
-            (load.Translation is { } pair ? pair.Id != sid || pair.SourceId != sourceId ||
-                Native.Number(_handle, "secondary-sid") != sourceId : sid != sourceId))
+            sid != sourceId || load.Translation is { } pair &&
+            (pair.SourceId != sourceId || Native.Number(_handle, "secondary-sid") != pair.Id))
             throw new OperationCanceledException();
         return load;
     }
@@ -58,17 +60,26 @@ public sealed partial class MpvPlayer
     public async Task ApplyTranslationAsync(long loadId, int sourceId, IReadOnlyList<SubtitleCue> cues,
         string[] translations, string language, CancellationToken ct, bool partial = false)
     {
-        string file = await Task.Run(() => TranslationAss(cues, translations, partial), ct).ConfigureAwait(false);
+        var (file, digest) = await Task.Run(() =>
+        {
+            string ass = TranslationAss(cues, translations, partial);
+            ct.ThrowIfCancellationRequested();
+            return (ass, SHA256.HashData(MemoryMarshal.AsBytes(ass.AsSpan())));
+        }, ct).ConfigureAwait(false);
         await Invoke(() =>
         {
             ct.ThrowIfCancellationRequested();
             var load = RequireSubtitle(loadId, sourceId);
             var prior = load.Translation;
-            var previous = new Dictionary<string, string>();
-            foreach (string option in new[] { "sid", "secondary-sid", "sub-ass-override", "secondary-sub-visibility",
-                         "sub-ass-force-margins", "sub-ass-scale-with-window",
-                         "sub-margin-y", "sub-pos", "secondary-sub-pos", "secondary-sub-scale", "secondary-sub-delay" })
-                previous[option] = Native.Get(_handle, option) ?? throw new MpvException(-10);
+            if (prior != null && prior.Language == language && prior.Digest.AsSpan().SequenceEqual(digest)) return;
+            var original = prior?.Original ?? new Dictionary<string, string>();
+            if (prior == null)
+            {
+                foreach (string option in new[] { "secondary-sid", "secondary-sub-ass-override", "secondary-sub-visibility", "sub-visibility",
+                             "sub-ass-force-margins", "sub-ass-scale-with-window",
+                             "sub-margin-y", "secondary-sub-pos", "secondary-sub-scale", "secondary-sub-delay" })
+                    original[option] = Native.Get(_handle, option) ?? throw new MpvException(-10);
+            }
             string title = $"AI 翻译 · {language}";
             int count = (int)Native.Number(_handle, "track-list/count");
             Native.Execute(_handle, "sub-add", "memory://" + file, "auto", title, language);
@@ -82,34 +93,41 @@ public sealed partial class MpvPlayer
                 break;
             }
             if (id <= 0) throw new MpvException(-12, "无法载入翻译字幕。");
+            bool changing = false;
             try
             {
                 ct.ThrowIfCancellationRequested();
+                changing = true;
                 if (prior == null)
                 {
-                    Local("sub-ass-override", "scale");
-                    // Keep the original selected for secondary-sub-lines on refresh.
-                    // The generated ASS paints both languages in a single layout pass.
-                    Local("secondary-sub-visibility", "no");
+                    // Never deselect and reselect the embedded subtitle. That
+                    // can make mpv refresh-seek and discard the entire video queue.
+                    // Only the in-memory ASS changes. Keep reading sub-lines on sid.
+                    Local("secondary-sub-ass-override", "scale");
+                    Local("sub-visibility", "no");
+                    Local("secondary-sub-visibility", original["sub-visibility"]);
                     Local("sub-ass-force-margins", "no");
                     Local("sub-ass-scale-with-window", "no");
                     Local("sub-margin-y", "0");
                     int placement = (int)Math.Round(Native.Number(_handle, "sub-pos"));
                     string position = Math.Clamp(Layout.Position(placement), 40, 100)
                         .ToString(CultureInfo.InvariantCulture);
-                    Local("sub-pos", position);
                     Local("secondary-sub-pos", position);
                     Local("secondary-sub-scale", Native.Get(_handle, "sub-scale") ?? "1");
                     Local("secondary-sub-delay", Native.Get(_handle, "sub-delay") ?? "0");
                 }
-                Local("sid", id.ToString(CultureInfo.InvariantCulture));
-                if (prior == null) Local("secondary-sid", sourceId.ToString(CultureInfo.InvariantCulture));
-                load.Translation = new(id, sourceId, prior?.Original ?? previous);
+                Local("secondary-sid", id.ToString(CultureInfo.InvariantCulture));
+                ct.ThrowIfCancellationRequested();
+                load.Translation = new(id, sourceId, original, language, digest);
             }
             catch
             {
-                RestoreSubtitles(previous);
-                RemoveTranslation(id);
+                try
+                {
+                    if (changing && prior == null) RestoreSubtitles(original);
+                    else if (changing && prior != null) Local("secondary-sid", prior.Id.ToString(CultureInfo.InvariantCulture));
+                }
+                finally { RemoveTranslation(id); }
                 throw;
             }
             if (prior != null) RemoveTranslation(prior.Id);
@@ -122,8 +140,8 @@ public sealed partial class MpvPlayer
     {
         if (_state.LoadId != loadId || !_state.Loaded || _current?.Translation is not { } pair) return;
         // The visibility shortcut controls only the combined track during translation.
-        // Do not bring an older secondary track back on screen while subtitles are hidden.
-        if (Native.Get(_handle, "sub-visibility") == "no") pair.Original["secondary-sub-visibility"] = "no";
+        pair.Original["sub-visibility"] = Native.Get(_handle, "secondary-sub-visibility") ?? "yes";
+        if (pair.Original["sub-visibility"] == "no") pair.Original["secondary-sub-visibility"] = "no";
         RestoreSubtitles(pair.Original);
         _current.Translation = null;
         RemoveTranslation(pair.Id);
@@ -135,8 +153,6 @@ public sealed partial class MpvPlayer
 
     private void RestoreSubtitles(Dictionary<string, string> previous)
     {
-        // A track cannot be selected into both lanes. Free the original before moving it back.
-        Local("secondary-sid", "no");
         foreach (var (name, value) in previous) Local(name, value);
     }
 
@@ -185,6 +201,9 @@ public sealed partial class MpvPlayer
             changes.Add((Math.Max(start + 1, Cs(cues[i].EndMs)), i, false));
         }
         var active = new SortedSet<int>();
+        // Only collapse duplicate renditions of the same *currently active* dialogue.
+        // Distinct speakers may translate to the same phrase, and a later repeat is a new cue.
+        var rows = new OrderedDictionary<string, (string Source, string? Target)>(StringComparer.Ordinal);
         int previous = 0;
         foreach (var (time, index, start) in changes.OrderBy(x => x.Time))
         {
@@ -192,18 +211,29 @@ public sealed partial class MpvPlayer
             {
                 if (active.Count > 64 || file.Length > 16_000_000)
                     throw new InvalidDataException("重叠字幕或排版数据过多，请换一条文字字幕。");
-                file.Append("Dialogue: 0,").Append(Time(previous)).Append(',').Append(Time(time)).Append(",Default,,0,0,0,,");
-                bool translated = false;
+                rows.Clear();
                 foreach (int i in active)
                 {
-                    if (string.IsNullOrEmpty(translations[i])) continue;
+                    string key = SubtitleCue.NormalizeText(cues[i].Text);
+                    if (rows.TryGetValue(key, out var existing) && existing.Target != null) continue;
+                    string target = translations[i];
+                    if (!string.IsNullOrEmpty(target) && SubtitleCue.NormalizeText(target) != key)
+                        rows[key] = (cues[i].Text, target);
+                    else
+                        rows.TryAdd(key, (cues[i].Text, null));
+                }
+                file.Append("Dialogue: 0,").Append(Time(previous)).Append(',').Append(Time(time)).Append(",Default,,0,0,0,,");
+                bool translated = false;
+                foreach (var row in rows.Values)
+                {
+                    if (row.Target == null) continue;
                     if (translated) file.Append(@"\N");
-                    file.Append(Plain(translations[i]));
+                    file.Append(Plain(row.Target));
                     translated = true;
                 }
                 // Pending cues show the original alone, without a blank translation row.
                 if (translated) file.Append(@"\N{\rSource}");
-                file.AppendJoin(@"\N", active.Select(i => Plain(cues[i].Text))).AppendLine();
+                file.AppendJoin(@"\N", rows.Values.Select(row => Plain(row.Source))).AppendLine();
             }
             if (start) active.Add(index);
             else active.Remove(index);

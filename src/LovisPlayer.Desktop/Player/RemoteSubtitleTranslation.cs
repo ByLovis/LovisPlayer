@@ -56,9 +56,8 @@ internal sealed partial class PlayerWindow
         async Task PresentAsync(int index, SubtitleCue[] cues, string[] lines, bool partial, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            // If the playhead is in an empty interval, keep the native subtitle
-            // visible until the prefetched section actually begins.
-            if (index != Current() && (!sections.TryGetValue(Current(), out var current) || current.Source.Length == 0)) return;
+            // A known empty interval still permits staging the next section.
+            if (index != Current() && !sections.ContainsKey(Current())) return;
             // A dialogue crossing a time boundary can occur in both sections.
             var timeline = sections.Where(s => s.Key != index)
                 .SelectMany(s => s.Value.Source.Zip(s.Value.Translations))
@@ -75,8 +74,7 @@ internal sealed partial class PlayerWindow
             var cache = _app.SubtitleCache;
             string range = $"{Format.Time(start)} – {Format.Time(end)}";
             TranslationProgress(0, 0);
-            status($"正在读取字幕 · {range}");
-            RefreshSubtitleDrawer();
+            if (!_translationReady) status($"正在读取字幕 · {range}");
             var result = refresh ? null : await cache.ReadAsync(sectionKey, token);
             bool cached = result != null;
             if (cached) _app.Log.Write(DiagnosticEvent.TranslationCacheHit, loadId, source.Id, source.FfmpegIndex, start, end - start);
@@ -90,13 +88,13 @@ internal sealed partial class PlayerWindow
                 if (cues.Length == 0)
                 {
                     sections[index] = new([], []);
-                    status($"此段没有对白 · {range}");
+                    if (!_translationReady) status($"此段没有对白 · {range}");
                     return;
                 }
                 void Report(int done)
                 {
                     TranslationProgress(done, cues.Length);
-                    status($"正在翻译为{label} · {range} · {done} / {cues.Length} 句");
+                    if (!_translationReady) status($"正在翻译为{label} · {range} · {done} / {cues.Length} 句");
                 }
                 // If playback crosses the boundary while AI is still working,
                 // the next section must already be readable in the original language.
@@ -116,13 +114,13 @@ internal sealed partial class PlayerWindow
             if (result.Source.Length == 0)
             {
                 sections[index] = result;
-                status($"此段没有对白 · {range}");
+                if (!_translationReady) status($"此段没有对白 · {range}");
                 return;
             }
             if (cached) await PresentAsync(index, result.Source, result.Translations, false, token);
             token.ThrowIfCancellationRequested();
             sections[index] = result;
-            status($"{label} · {(cached ? "已使用本地译文" : "已翻译")} · {range}");
+            if (index == Current() || !_translationReady) status($"{label} · {(cached ? "已使用本地译文" : "已翻译")} · {range}");
             if (!cached)
             {
                 try { await cache.WriteAsync(sectionKey, result, token); }
@@ -145,11 +143,7 @@ internal sealed partial class PlayerWindow
             int next = current;
             if (sections.TryGetValue(current, out var active))
             {
-                if (active.Source.Length == 0)
-                {
-                    if (TranslationActive) await Engine.ClearTranslationAsync(loadId);
-                }
-                else if (!TranslationActive)
+                if (active.Source.Length > 0 && !TranslationActive)
                 {
                     await PresentAsync(current, active.Source, active.Translations, false, ct);
                 }
@@ -161,14 +155,6 @@ internal sealed partial class PlayerWindow
                     continue;
                 }
             }
-            else if (TranslationActive && !refresh)
-            {
-                await Engine.ClearTranslationAsync(loadId);
-                ct.ThrowIfCancellationRequested();
-                // The hidden track was removed. Reinstall any previous sections
-                // on demand, even if this new window has no dialogue.
-                sections.Clear();
-            }
             foreach (int stale in sections.Keys.Where(i => Math.Abs(i - current) > 1).ToArray()) sections.Remove(stale);
 
             try
@@ -179,7 +165,6 @@ internal sealed partial class PlayerWindow
                 refresh = false;
                 failedAhead = -1;
                 TranslationProgress(1, 1);
-                RefreshSubtitleDrawer();
             }
             catch (Exception e) when (!ct.IsCancellationRequested && next != current && Current() != next &&
                 e is not (OperationCanceledException or OutOfMemoryException))
@@ -191,7 +176,6 @@ internal sealed partial class PlayerWindow
                     next * span, error: e, code: (e as MpvException)?.ErrorCode);
                 status("后续字幕预读失败，播放到该段时重试。");
                 TranslationProgress(1, 1);
-                RefreshSubtitleDrawer();
             }
         }
     }

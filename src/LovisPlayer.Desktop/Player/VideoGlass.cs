@@ -145,8 +145,7 @@ internal sealed class VideoGlass : IDisposable
                 i - _panes.Length < _ui.FormatBadges.Children.Count ?
                 _ui.FormatBadges.Children[i - _panes.Length] as FrameworkElement : null;
             int a = 0, b = 0;
-            if (pane is { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 } &&
-                (pane != _ui.Drawer || pane.RenderTransform is not TranslateTransform))
+            if (pane is { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 })
             {
                 var lo = pane.TranslatePoint(default, _ui.LayerRoot);
                 var hi = pane.TranslatePoint(new(pane.ActualWidth, pane.ActualHeight), _ui.LayerRoot);

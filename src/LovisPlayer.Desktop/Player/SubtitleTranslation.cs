@@ -10,6 +10,10 @@ internal sealed partial class PlayerWindow
     private bool _translationFailed, _translationRefresh, _translationWindowed;
     private TextBlock? _translationStatus;
     private ProgressRing? _translationRing;
+    private Button? _refreshWindow;
+    private bool _translationReady;
+    private bool _drawerBilingual;
+    private int? _drawerSourceId;
     private double _translationProgress;
     private int _pairPosition;
     private IReadOnlyList<PlaybackTrack>? _subtitleDrawerTracks;
@@ -17,16 +21,27 @@ internal sealed partial class PlayerWindow
     private readonly Dictionary<int, bool> _decodedTracks = [];
 
     private bool TranslationActive => State.Tracks.Any(t => t.Translated && t.Selected);
-    private static PlaybackTrack? TranslationSource(PlaybackSnapshot state)
-    {
-        var main = state.Tracks.FirstOrDefault(t => t is { Type: "sub", Selected: true, Secondary: false });
-        return main?.Translated == true ? state.Tracks.FirstOrDefault(t => t.Secondary) : main;
-    }
+    // The user selects translation once. mpv may replace its internal memory
+    // track many times without changing the user's selection or placement.
+    private bool BilingualMode => _translation != null || TranslationActive;
+
+    private static PlaybackTrack? TranslationSource(PlaybackSnapshot state) =>
+        state.Tracks.FirstOrDefault(t => t is { Type: "sub", Selected: true, Secondary: false });
 
     private void UpdateSubtitleTracks(PlaybackSnapshot state)
     {
-        if (_panel == "sub" && _subtitleDrawerTracks != state.Tracks) RefreshSubtitleDrawer();
         var track = TranslationSource(state);
+        if (_panel == "sub" && !ReferenceEquals(_subtitleDrawerTracks, state.Tracks))
+        {
+            bool bilingual = BilingualMode;
+            IEnumerable<PlaybackTrack> VisibleTracks(IReadOnlyList<PlaybackTrack> tracks) =>
+                tracks.Where(t => t.Type == "sub" && !t.Translated)
+                    .Select(t => bilingual ? t with { Selected = false, Secondary = false } : t);
+            if (_subtitleDrawerTracks == null || _drawerBilingual != bilingual || _drawerSourceId != track?.Id ||
+                !VisibleTracks(_subtitleDrawerTracks).SequenceEqual(VisibleTracks(state.Tracks)))
+                RefreshSubtitleDrawer();
+            else _subtitleDrawerTracks = state.Tracks;
+        }
         if (state.Started && _lastSubtitle != (track?.Id, track?.FfmpegIndex))
         {
             _lastSubtitle = (track?.Id, track?.FfmpegIndex);
@@ -58,6 +73,8 @@ internal sealed partial class PlayerWindow
     private void TranslationControls()
     {
         _subtitleDrawerTracks = State.Tracks;
+        _drawerBilingual = BilingualMode;
+        _drawerSourceId = TranslationSource(State)?.Id;
         var options = _app.Settings.SubtitleTranslation;
         void Configure()
         {
@@ -92,7 +109,7 @@ internal sealed partial class PlayerWindow
             (source.External || _session?.Ticket?.Transcoding != true);
         toggle.IsEnabled = active || busy || supported && !_loading && State.Loaded;
         var title = Row(Txt("AI 字幕翻译", 14, "Body", true));
-        if (busy && _translationProgress < 100)
+        if (busy && !_translationReady)
         {
             _translationRing = new ProgressRing
             {
@@ -114,17 +131,23 @@ internal sealed partial class PlayerWindow
                 ? "按视频缓冲范围翻译，暂停时也会继续" : source.External
                 ? "优先使用本地译文" : "优先翻译播放中已读取的字幕");
         _translationStatus = Txt(_translationNote ?? hint, 12.5, _translationFailed ? "Danger" : "Muted", wrap: true);
+        _translationStatus.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        _translationStatus.LineHeight = 18;
+        _translationStatus.MinHeight = 36;
         AutomationProperties.SetName(_translationStatus, "翻译状态");
         AutomationProperties.SetLiveSetting(_translationStatus, AutomationLiveSetting.Polite);
         Add(_translationStatus.Space(top: 3, bottom: 8));
         if (active && busy && _translationRefresh && !_translationWindowed)
             Option("取消刷新", false, () => { CancelTranslation(); RefreshSubtitleDrawer(); }, Glyph.Close);
-        else if (_translationWindowed && busy && _translationProgress >= 100)
-            Option("刷新当前片段", false, () =>
+        else if (_translationWindowed && busy)
+        {
+            _refreshWindow = Option("刷新当前片段", false, () =>
             {
                 CancelTranslation();
                 StartTranslation(refresh: true);
             }, Glyph.Refresh);
+            _refreshWindow.IsEnabled = _translationReady;
+        }
         else if (!busy && (active || _translationFailed))
             Option("刷新翻译", false, () => StartTranslation(refresh: true), Glyph.Refresh);
     }
@@ -157,7 +180,8 @@ internal sealed partial class PlayerWindow
         var operation = CancellationTokenSource.CreateLinkedTokenSource(_itemLife.Token);
         _translation = operation;
         _translationRefresh = refresh;
-        _translationWindowed = false;
+        _translationReady = false;
+        _translationWindowed = !source.External || session.HasPlaybackBuffer;
         if (!TranslationActive) _pairPosition = Math.Clamp(BilingualSubtitleLayout.Position(Settings.SubtitlePosition), 40, 100);
         _translationFailed = false;
         _translationProgress = 0;
@@ -173,8 +197,14 @@ internal sealed partial class PlayerWindow
         if (done > 0 && total > 1)
             _app.Log.Write(DiagnosticEvent.TranslationProgress, _loadId, count: done);
         _translationProgress = total == 0 ? 0 : 100d * done / total;
+        if (_translationProgress >= 100)
+        {
+            _translationReady = true;
+            if (_refreshWindow != null) _refreshWindow.IsEnabled = true;
+        }
         if (_translationRing == null) return;
-        _translationRing.IsIndeterminate = done == 0;
+        _translationRing.Visibility = _translationReady ? Visibility.Hidden : Visibility.Visible;
+        _translationRing.IsIndeterminate = !_translationReady && done == 0;
         _translationRing.Value = _translationProgress;
     }
 
@@ -211,9 +241,15 @@ internal sealed partial class PlayerWindow
     private async Task ApplySubtitleLinesAsync(long loadId, PlaybackTrack source, SubtitleCue[] cues,
         string[] lines, string target, bool partial, CancellationToken ct)
     {
+        bool initial = !TranslationActive;
+        long started = Environment.TickCount64;
         await Engine.ApplyTranslationAsync(loadId, source.Id, cues, lines, target, ct, partial);
+        if (initial && _pairPosition != Math.Clamp(BilingualSubtitleLayout.Position(Settings.SubtitlePosition), 40, 100) &&
+            State.LoadId == loadId && !ct.IsCancellationRequested && TranslationActive)
+            await ApplyPairPositionAsync(_pairPosition);
         _app.Log.Write(DiagnosticEvent.TranslationApplied, loadId, source.Id, source.FfmpegIndex, State.Position,
-            count: partial ? lines.Count(line => !string.IsNullOrEmpty(line)) : lines.Length);
+            count: partial ? lines.Count(line => !string.IsNullOrEmpty(line)) : lines.Length,
+            elapsedMs: Environment.TickCount64 - started);
     }
 
     private async Task TranslateAsync(MediaSession session, PlaybackTrack source, long loadId, bool refresh,
@@ -228,7 +264,7 @@ internal sealed partial class PlayerWindow
         _app.Log.Write(DiagnosticEvent.TranslationStarted, loadId, source.Id, source.FfmpegIndex, State.Position);
         void StatusText(string value)
         {
-            if (operation != _translation || ct.IsCancellationRequested) return;
+            if (operation != _translation || ct.IsCancellationRequested || _translationNote == value) return;
             _translationNote = value;
             if (_translationStatus != null) _translationStatus.Text = value;
         }

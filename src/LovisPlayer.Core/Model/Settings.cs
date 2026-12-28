@@ -20,6 +20,7 @@ public sealed class PlayerSettings
     public PlaybackOptions Player { get; set; } = new();
     public DanmakuOptions Danmaku { get; set; } = new();
     public SubtitleTranslationOptions SubtitleTranslation { get; set; } = new();
+    public SpeechRecognitionOptions SpeechRecognition { get; set; } = new();
     public bool KeepHistory { get; set; } = true;
     public bool ReportProgress { get; set; } = true;
     public bool HideWatched { get; set; }
@@ -99,8 +100,8 @@ public sealed class PlaybackOptions
     public DecoderMode Decoder { get; set; }
     public int PeakNits { get; set; }
     public string ToneMapping { get; set; } = "auto";
-    public int BufferMb { get; set; } = 192;
-    [JsonIgnore] public int CacheLimitMiB => Math.Clamp(BufferMb, 16, 2048);
+    public int BufferMb { get; set; } = VideoCachePolicy.DefaultMiB;
+    [JsonIgnore] public int CacheLimitMiB => Math.Clamp(BufferMb, 16, VideoCachePolicy.MaxMiB);
     public int SeekSeconds { get; set; } = 10;
     public SkipMode Skip { get; set => field = Enum.IsDefined(value) ? value : SkipMode.Prompt; }
     public int IntroSeconds { get; set; }
@@ -115,6 +116,16 @@ public sealed class PlaybackOptions
     public int SecondarySubtitlePosition { get; set => field = Math.Clamp(value, 0, 100); } = DefaultSecondarySubtitlePosition;
     public bool PlainTextAss { get; set; }
     public double Speed { get; set; } = 1;
+}
+
+// Preferences only. Permission to capture audio, recognize or translate is per item.
+public sealed class SpeechRecognitionOptions
+{
+    public string Model { get; set; } = "";
+    public string Language { get; set; } = "";
+    public bool CpuOnly { get; set; }
+    public bool CacheResults { get; set; }
+    public bool PreferPlaybackAudio { get; set; }
 }
 
 public sealed class DanmakuOptions

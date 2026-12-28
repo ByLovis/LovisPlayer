@@ -24,6 +24,7 @@ internal sealed partial class PlayerWindow
         _translationStatus = null;
         _speechStatus = _speechTranslationStatus = null;
         _translationRing = null;
+        _refreshWindow = null;
         _subtitleDrawerTracks = null;
     }
 
@@ -43,7 +44,7 @@ internal sealed partial class PlayerWindow
         bool wasOpen = _panel != null;
         if (wasOpen) CancelTransportGesture();
         _ui.Drawer.Visibility = Visibility.Collapsed;
-        _ui.Drawer.RenderTransform = Transform.Identity;
+        _ui.ResetDrawerMotion();
         _panel = null;
         ClearDrawer();
         Reveal();
@@ -141,7 +142,7 @@ internal sealed partial class PlayerWindow
 
     private void SubtitlePlacement(IReadOnlyList<PlaybackTrack> tracks)
     {
-        if (TranslationActive)
+        if (BilingualMode)
         {
             _primaryPlacement = Adjust("双语字幕位置", 40, 100, _pairPosition, 1, "%",
                 n => SetSubtitlePosition(false, (int)Math.Round(n)));
@@ -180,7 +181,7 @@ internal sealed partial class PlayerWindow
     {
         if (subtitles) Option("实时字幕", _speechOperation != null, () => PanelFor("speech"), Glyph.Subtitle);
         string type = subtitles ? "sub" : "audio";
-        var tracks = State.Tracks.Where(t => t.Type == type).ToList();
+        var tracks = State.Tracks.Where(t => t.Type == type && !t.Translated).ToList();
         if (subtitles)
         {
             _subtitleToggle = ToggleSetting("显示字幕", SubtitlesEnabled, value => { if (value != SubtitlesEnabled) ToggleSubtitles(); });
@@ -190,19 +191,28 @@ internal sealed partial class PlayerWindow
         }
         Caption(subtitles ? "字幕轨道" : "音频轨道");
         if (tracks.Count == 0) Hint(subtitles ? "暂无字幕轨，可拖入 SRT、ASS、VTT 等文件。" : "此文件没有可用音轨。");
-        bool bilingual = subtitles && tracks.Any(t => t.Translated && t.Selected);
-        foreach (var track in tracks.OrderByDescending(t => t.Translated).ThenByDescending(t => bilingual && t.Secondary))
+        bool bilingual = subtitles && BilingualMode;
+        int? original = bilingual ? TranslationSource(State)?.Id : null;
+        if (bilingual)
         {
-            string label = track.Translated ? $"主字幕 · {SubtitleTranslationDialog.LanguageName(track.Language)}（AI 翻译）" :
-                bilingual && track.Secondary ? "原文 · " + track.Label : track.Label;
-            Option(label, track.Selected && !track.Secondary && (!subtitles || SubtitlesEnabled), () =>
+            var options = _app.Settings.SubtitleTranslation;
+            string target = options.Target(SubtitleTranslationDialog.UiLanguage(this));
+            Option($"主字幕 · {SubtitleTranslationDialog.LanguageName(target)}（AI 翻译）", SubtitlesEnabled, () =>
+            {
+                Run(() => ShowSubtitlesAsync(true));
+                ClosePanel();
+            });
+        }
+        foreach (var track in tracks.OrderByDescending(t => t.Id == original))
+        {
+            string label = track.Id == original ? "原文 · " + track.Label : track.Label;
+            Option(label, !bilingual && track.Selected && !track.Secondary && (!subtitles || SubtitlesEnabled), () =>
             {
                 Run(async () =>
                 {
                     var session = _session;
                     if (subtitles)
                     {
-                        if (track.Translated) { await ShowSubtitlesAsync(true); return; }
                         await LeaveTranslationAsync();
                         if (session != _session) return;
                         if (State.Tracks.Any(t => t.Secondary && t.Id == track.Id))
@@ -455,7 +465,8 @@ internal sealed partial class PlayerWindow
                     media.ParallelCompleted > 0 ? $"上限 {media.PlaybackThreads} · 并发峰值 {media.ParallelPeak}" :
                     $"上限 {media.PlaybackThreads} · 正在读取首段");
             }
-            Line("预读数据", Format.Join($"{state.Cache.Seconds:0.0} 秒", Format.Size(state.Cache.Bytes)));
+            Line("预读数据", Format.Join($"{state.Cache.Seconds:0.0} 秒",
+                $"{state.Cache.Bytes / 1048576d:0.#} / {Settings.CacheLimitMiB} MiB"));
             if (Settings.PreloadNextEpisode && Entry is { Source.Kind: SourceKind.Emby, Media.IsEpisode: true })
                 Line("下一集预载", _preload?.Description ?? (_index + 1 >= _items.Count ? "暂无下一集" : "播放至 80% 后开始"));
         }

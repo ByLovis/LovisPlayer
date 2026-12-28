@@ -14,7 +14,7 @@ public enum DiagnosticEvent
     TranslationCacheHit, TranslationRequest, TranslationProgress, TranslationApplied, TranslationError,
     TranslationCanceled, ModelListRequested, ModelListLoaded, ModelListError,
     SpeechStarted, SpeechReadFailed, SpeechReadCanceled, SpeechBufferWait, SpeechBufferRead, SpeechRecognized, SpeechTranslated,
-    SpeechError, SpeechStopped, SpeechTranslationError
+    SpeechError, SpeechStopped, SpeechTranslationError, TranslationWindowReady
 }
 
 /// <summary>

@@ -1,24 +1,15 @@
 using System.Windows.Automation;
 using LovisPlayer.Playback;
-using Microsoft.Win32;
 
 namespace LovisPlayer.Desktop;
 
 internal sealed partial class PlayerWindow
 {
-    private static readonly (string Label, string Code)[] SpeechLanguages =
-    [
-        ("自动检测", ""), ("中文", "zh"), ("英语", "en"), ("日语", "ja"), ("韩语", "ko"),
-        ("粤语", "yue"), ("法语", "fr"), ("德语", "de"), ("西班牙语", "es"), ("俄语", "ru"),
-        ("意大利语", "it"), ("葡萄牙语", "pt"), ("泰语", "th"), ("越南语", "vi")
-    ];
-
-    private CaptionModels? _speechModels;
-    private CaptionModels SpeechModels => _speechModels ??= new(Path.Combine(_app.Store.DirectoryPath, "speech-models"));
+    private SpeechSettingsControls? _speechControls;
+    private SpeechSettingsControls SpeechControls => _speechControls ??= new(_app);
     private CancellationTokenSource? _speechOperation;
     private CaptionSession? _speechSession;
-    private int _modelIndex = -1, _speechLanguage;
-    private bool _storeSpeech, _useCpu, _listen, _repairModel, _offerLoopback;
+    private bool _repairModel, _offerLoopback;
     private string _speechNote = "";
     private TextBlock? _speechStatus;
     private SubtitleTranslationOptions? _speechTranslationOptions;
@@ -36,16 +27,12 @@ internal sealed partial class PlayerWindow
 
     private void SpeechOptions()
     {
-        var models = CaptionModels.All;
-        if (_modelIndex < 0)
-        {
-            _modelIndex = Enumerable.Range(0, models.Count).FirstOrDefault(i => File.Exists(SpeechModels.PathFor(models[i])), 1);
-        }
-        var model = models[_modelIndex];
-        bool installed = File.Exists(SpeechModels.PathFor(model));
+        var controls = SpeechControls;
+        var model = controls.Model;
+        bool installed = controls.Installed(model);
         bool running = _speechOperation != null;
         bool required = NeedsLoopback(State);
-        bool listen = _speechSession?.Listen ?? (required || _listen);
+        bool listen = _speechSession?.Listen ?? (required || controls.Preferences.PreferPlaybackAudio);
         bool available = !_loading && !_error && CurrentAudio(State) != null;
         _speechStatus = Txt(_speechNote.Length != 0 ? _speechNote : available ?
             "本机识别原声，仅在本片开启。" : "等待可用音轨。", 13, "Body", wrap: true);
@@ -62,30 +49,25 @@ internal sealed partial class PlayerWindow
         else
         {
             string start = !installed ? "下载模型并开启" : _repairModel ? "重新下载并开启" : "开启实时字幕";
+            if (listen)
+                Hint("本次开启将读取本播放器及其子进程的输出声音。请保持有声播放并关闭音频直通。");
             var button = Btn(start, () => BeginSpeech(listen, !installed || _repairModel), "Primary");
             button.IsEnabled = available;
             Add(button);
             if (_offerLoopback && installed && !listen && available)
             {
                 Hint("可改用 Windows 11 读取本播放器的输出声音。请保持有声播放并关闭音频直通。");
-                Add(Btn("改用播放声音识别", () =>
-                {
-                    _listen = true;
-                    BeginSpeech(true, false);
-                }, "SoftAction"));
+                Add(Btn("改用播放声音识别", () => BeginSpeech(true, false), "SoftAction"));
             }
         }
         SpeechTranslationControls();
         Caption("语音模型");
-        var select = Choices(models.Select(m => $"{m.Label}  ·  {m.Bytes / 1048576d:0} MiB" +
-            (File.Exists(SpeechModels.PathFor(m)) ? "  已安装" : "")), _modelIndex, i =>
-            {
-                _modelIndex = i;
-                _repairModel = false;
-                _speechNote = "";
-                RefreshSpeechOptions();
-            });
-        AutomationProperties.SetName(select, "语音模型");
+        var select = controls.ModelPicker(() =>
+        {
+            _repairModel = false;
+            _speechNote = "";
+            RefreshSpeechOptions();
+        });
         select.IsEnabled = !running;
         Add(select);
         if (!running)
@@ -93,31 +75,30 @@ internal sealed partial class PlayerWindow
             if (!installed || _repairModel) Hint("从 Hugging Face 下载校验后的模型。也可以导入同版本的 ggml-" + model.Id + ".bin。");
             Option("导入本地模型", false, () =>
             {
-                var picker = new OpenFileDialog { Filter = $"GGML 模型|ggml-{model.Id}.bin|模型文件|*.bin" };
+                var picker = SpeechSettingsControls.ImportPicker(model);
                 if (Prompt(() => picker.ShowDialog(_ui)) == true) BeginSpeech(listen, false, picker.FileName);
             }, Glyph.Open);
         }
         Caption("识别语言");
-        var language = Choices(SpeechLanguages.Select(l => l.Label), _speechLanguage, i => _speechLanguage = i);
+        var language = controls.LanguagePicker();
         language.IsEnabled = !running;
-        AutomationProperties.SetName(language, "识别语言");
         Add(language);
-        ToggleSetting("仅使用 CPU", _useCpu, value => _useCpu = value).IsEnabled = !running;
-        if (!required)
+
+        void Preference(CheckBox toggle, bool available = true)
         {
-            ToggleSetting("直接识别播放声音", listen, value =>
-            {
-                _listen = value;
-                RefreshSpeechOptions();
-            }).IsEnabled = !running;
+            toggle.IsEnabled = !running && available;
+            Add(Sides(Txt(AutomationProperties.GetName(toggle), 14, "Body"), toggle).Space(top: 8, bottom: 8));
         }
+        Preference(controls.CpuOnly());
+        Preference(controls.PlaybackAudio(RefreshSpeechOptions, required || running ? listen : null), !required);
         if (listen)
         {
-            Hint("通过 Windows 11 读取本播放器及其子进程的输出声音，字幕会延迟几秒。请保持有声播放，关闭音频直通。");
+            Hint(required ? "当前音轨无法预读，需使用 Windows 11 播放声音识别，字幕会延迟几秒。"
+                : "需要 Windows 11，字幕会延迟几秒。播放声音识别不缓存结果。");
         }
         else
         {
-            ToggleSetting("缓存识别结果", _storeSpeech, value => _storeSpeech = value).IsEnabled = !running;
+            Preference(controls.CacheResults());
             Hint(_session?.HasPlaybackStore == true
                 ? "按视频缓冲范围识别，暂停时也会继续处理已缓冲的音频。"
                 : "最多预读约 2 分钟。暂停时最多处理当前及后两段。");
@@ -143,8 +124,6 @@ internal sealed partial class PlayerWindow
     {
         StopSpeech("");
         _offerLoopback = false;
-        _listen = false;
-        _storeSpeech = false;
     }
 
     // Consent is scoped to this item and this exact service configuration.
@@ -213,7 +192,7 @@ internal sealed partial class PlayerWindow
         }
         var operation = _speechOperation = CancellationTokenSource.CreateLinkedTokenSource(_itemLife.Token);
         _offerLoopback = false;
-        var model = CaptionModels.All[_modelIndex];
+        var model = SpeechControls.Model;
         string action = import != null ? "正在导入" : download ? "正在下载" : "正在校验";
         SpeechStatus($"{action} {model.Label}…");
         RefreshSpeechOptions();
@@ -234,9 +213,10 @@ internal sealed partial class PlayerWindow
         });
         try
         {
-            string path = import != null ? await SpeechModels.ImportAsync(model, import, progress, ct) :
-                download ? await SpeechModels.EnsureAsync(model, progress, ct) :
-                await SpeechModels.VerifyAsync(model, progress, ct);
+            var models = SpeechControls.Models;
+            string path = import != null ? await models.ImportAsync(model, import, progress, ct) :
+                download ? await models.EnsureAsync(model, progress, ct) :
+                await models.VerifyAsync(model, progress, ct);
             ct.ThrowIfCancellationRequested();
             _repairModel = false;
             if (import != null)
@@ -244,15 +224,15 @@ internal sealed partial class PlayerWindow
                 Note($"已导入 {model.Label}");
                 return;
             }
-            string language = SpeechLanguages[_speechLanguage].Code;
+            string language = SpeechControls.Language;
             var session = _speechSession = new CaptionSession(audio, listen, Note, _app.Log, _loadId);
             Note("正在准备识别…");
             RefreshSpeechOptions();
             SyncSpeech(State);
             ct.ThrowIfCancellationRequested();
-            var cache = !listen && _storeSpeech ?
+            var cache = !listen && SpeechControls.Preferences.CacheResults ?
                 await CaptionCache.CreateAsync(_app.Store.DirectoryPath, media, audio, model, language, ct) : null;
-            using var recognizer = new CaptionRecognizer(model, path, language, !_useCpu);
+            using var recognizer = new CaptionRecognizer(model, path, language, !SpeechControls.Preferences.CpuOnly);
             long load = _loadId;
             _app.Log.Write(DiagnosticEvent.SpeechStarted, load, position: State.Position);
             try { await session.RunAsync(media.Address, recognizer, cache, ct, media); }

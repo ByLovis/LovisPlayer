@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -70,6 +71,21 @@ internal static partial class Program
         }
     }
 
+    private static MpvPlayer TranslationEngine(PlayerWindow player) => (MpvPlayer)typeof(PlayerWindow)
+        .GetProperty("Engine", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+
+    private static async Task CheckExternalPairAsync(MpvPlayer engine, PlaybackTrack source)
+    {
+        var tracks = engine.Snapshot.Tracks;
+        if (tracks.Count(t => t.Type == "sub" && t.Selected) != 2 ||
+            !tracks.Any(t => t.Id == source.Id && t is { Type: "sub", External: true, Selected: true, Secondary: false, Translated: false }) ||
+            !int.TryParse(await engine.GetAsync("sid"), out int primary) || primary != source.Id ||
+            !int.TryParse(await engine.GetAsync("secondary-sid"), out int secondary) ||
+            !tracks.Any(t => t.Id == secondary && t is { Type: "sub", Selected: true, Secondary: true, Translated: true }) ||
+            await engine.GetAsync("sub-visibility") != "no" || await engine.GetAsync("secondary-sub-visibility") != "yes")
+            throw new TestFailure("The external source must stay selected and hidden with only the bilingual track visible.");
+    }
+
     private static async Task SubtitleTranslationAsync()
     {
         var root = Directory.CreateTempSubdirectory("LovisPlayer-translation-");
@@ -110,11 +126,10 @@ internal static partial class Program
             try
             {
                 var ui = player.OwnedWindows.OfType<PlayerOverlay>().Single();
-                var engine = (MpvPlayer)typeof(PlayerWindow).GetProperty("Engine", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .GetValue(player)!;
+                var engine = TranslationEngine(player);
                 T Control<T>(string name) where T : FrameworkElement => Descendants<T>(ui.DrawerItems)
                     .SingleOrDefault(c => AutomationProperties.GetName(c) == name) ?? throw new TestFailure("Missing " + name);
-                bool Active() => player.State.Tracks.Any(t => t.Selected && t.Translated);
+                bool Active() => player.State.Tracks.Any(t => t.Selected && t.Translated && t.Secondary);
                 void Enable(bool value) => Control<CheckBox>("在线字幕翻译").IsChecked = value;
                 string ReadStatus() => Control<TextBlock>("翻译状态").Text;
                 Task Ready(string message) => Until(() => Text(ui.DrawerItems, message), () => $"Waiting for {message}. {ReadStatus()}");
@@ -125,15 +140,20 @@ internal static partial class Program
                 Fire(ui.Subtitle);
                 await CaptureAsync(ui, "translation-before");
                 var before = player.State;
+                var source = before.Tracks.Single(t => t.Type == "sub" && t.Selected && !t.Secondary);
+                var sourcePosition = await engine.GetAsync("sub-pos");
+                var secondaryPosition = await engine.GetAsync("secondary-sub-pos");
                 fixture.Block = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 Enable(true);
                 await Until(() => fixture.Calls == 2, ReadStatus);
-                if (Active() || await engine.GetAsync("sid") != "1") throw new TestFailure("Source changed before translation finished.");
+                if (player.State.Tracks.Any(t => t.Translated) || await engine.GetAsync("sid") != "1" ||
+                    await engine.GetAsync("sub-visibility") != "yes") throw new TestFailure("Source changed before translation finished.");
                 await CaptureAsync(ui, "translation-progress");
                 fixture.Block.SetResult();
                 fixture.Block = null;
                 await Ready("翻译完成并已缓存");
-                if (!Active() || !player.State.Tracks.Any(t => t.Title == "English" && t.Secondary) ||
+                await CheckExternalPairAsync(engine, source);
+                if (!Active() || !player.State.Tracks.Any(t => t.Title == "English" && t.Selected && !t.Secondary && !t.Translated) ||
                     !player.State.Paused || before.Position != player.State.Position || before.LoadId != player.State.LoadId)
                     throw new TestFailure("Translation did not switch seamlessly.");
                 await CaptureAsync(ui, "translation-ready");
@@ -171,7 +191,9 @@ internal static partial class Program
                 Control<Slider>("双语字幕位置").Value = 78;
                 Control<Slider>("字幕延迟").Value = .1;
                 Control<Slider>("字幕缩放").Value = 1.3;
-                if (await engine.GetAsync("sub-pos") != await engine.GetAsync("secondary-sub-pos") ||
+                if (sourcePosition == null || await engine.GetAsync("sub-pos") != sourcePosition ||
+                    !double.TryParse(await engine.GetAsync("secondary-sub-pos"), CultureInfo.InvariantCulture, out double position) ||
+                    position != 78 ||
                     await engine.GetAsync("sub-delay") != await engine.GetAsync("secondary-sub-delay") ||
                     await engine.GetAsync("sub-scale") != await engine.GetAsync("secondary-sub-scale"))
                     throw new TestFailure("Bilingual placement, scale or delay diverged.");
@@ -181,21 +203,27 @@ internal static partial class Program
                 fixture.Fail = true;
                 Fire(Control<Button>("刷新翻译"));
                 await Ready("401");
+                await CheckExternalPairAsync(engine, source);
                 if (!Active() || ReadStatus().Contains("fixture-key") || !File.ReadAllBytes(cache).SequenceEqual(firstResult))
                     throw new TestFailure("Failed refresh damaged last result or exposed a key.");
                 fixture.Fail = false;
                 fixture.Translation = "说真的，那天带这对双胞胎太难了。";
                 Fire(Control<Button>("刷新翻译"));
                 await Ready("译文已刷新");
+                await CheckExternalPairAsync(engine, source);
                 if (fixture.Calls != 4 || firstResult.SequenceEqual(File.ReadAllBytes(cache)) ||
                     player.State.Tracks.Count(t => t.Type == "sub") != 3) throw new TestFailure("Refresh did not replace exactly one track.");
                 Enable(false);
                 await Until(() => !Active() && Text(ui.DrawerItems, "主字幕位置"));
-                if (await engine.GetAsync("sub-ass-override") != "strip" || await engine.GetAsync("secondary-sid") != "no")
+                if (player.State.Tracks.Any(t => t.Translated) || await engine.GetAsync("sid") != "1" ||
+                    await engine.GetAsync("sub-visibility") != "yes" || await engine.GetAsync("sub-ass-override") != "strip" ||
+                    await engine.GetAsync("sub-pos") != sourcePosition || await engine.GetAsync("secondary-sub-pos") != secondaryPosition ||
+                    await engine.GetAsync("secondary-sid") != "no")
                     throw new TestFailure("Original subtitle settings were not restored.");
                 app.Settings.SubtitleTranslation = new() { Endpoint = "https://new-provider.invalid/v1", Model = "changed" };
                 Enable(true);
                 await Ready("已使用本地译文");
+                await CheckExternalPairAsync(engine, source);
                 if (fixture.Calls != 4 || !Active()) throw new TestFailure("Cache hit contacted model.");
                 app.Settings.SubtitleTranslation = saved;
                 var otherTrack = player.State.Tracks.Single(t => t.Title == "Français");
@@ -325,6 +353,7 @@ internal static partial class Program
             CheckBox SpeechTranslation() => Descendants<CheckBox>(ui.DrawerItems)
                 .Single(c => AutomationProperties.GetName(c) == "实时字幕翻译");
             await Until(() => player.State.Started && player.State.Tracks.Any(t => t is { Type: "sub", Selected: true, External: true }));
+            var source = player.State.Tracks.Single(t => t.Type == "sub" && t.Selected && !t.Secondary);
             Fire(ui.Toggle);
             await Until(() => player.State.Paused);
             Fire(ui.Subtitle);
@@ -341,8 +370,8 @@ internal static partial class Program
             if (!SpeechTranslation().IsEnabled || SpeechTranslation().IsChecked != false)
                 throw new TestFailure("Translating a sidecar also opted in to speech translation.");
             Fire(FindButtons(ui.DrawerItems, "返回字幕").Single());
-            if (!speech.IsVisible || speech.Text != "speech-only" || model.Calls != 1 || !player.State.Paused ||
-                !player.State.Tracks.Any(t => t.Translated && t.Selected) || !player.State.Tracks.Any(t => t.Secondary && t.External))
+            await CheckExternalPairAsync(TranslationEngine(player), source);
+            if (!speech.IsVisible || speech.Text != "speech-only" || model.Calls != 1 || !player.State.Paused)
                 throw new TestFailure("Speech and translated PikPak subtitle tracks interfered.");
             Fire(FindButtons(ui.DrawerItems, "实时字幕").Single());
             SpeechTranslation().IsChecked = true;

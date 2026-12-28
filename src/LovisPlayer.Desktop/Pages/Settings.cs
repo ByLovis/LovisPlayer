@@ -9,9 +9,10 @@ public partial class MainWindow
     {
         var player = Options.Player;
         var dm = Options.Danmaku;
+        var speech = new SpeechSettingsControls(_app);
         string[] mappings = ["auto", "bt.2390", "bt.2446a", "spline", "reinhard", "mobius", "hable", "clip"];
         int[] luminance = [0, 400, 500, 600, 800, 1000, 1200, 1400, 1600, 2000, 4000];
-        int[] buffers = [32, 64, 128, 192, 256, 512, 1024];
+        var buffers = VideoCachePolicy.LimitsMiB;
 
         SettingItem Toggle(string label, string help, bool initial, Action<bool> update) =>
             Setting(label, help, () => Switch(initial, value => { update(value); _app.Save(); }));
@@ -66,9 +67,10 @@ public partial class MainWindow
                     Toggle("自动连播", "当前视频结束后，播放队列中的下一项。", player.AutoNext, v => player.AutoNext = v),
                     Numeric("快进与快退", "按左右方向键时跳转的时长。", 1, 60, player.SeekSeconds, 1, "秒", n => player.SeekSeconds = (int)n)),
                 new SettingsGroup("缓存与预载",
-                    Select("读取缓存上限", "播放高码率文件或网络波动时可以适当增大。",
-                        buffers.Select(n => $"{n} MiB").ToArray(), Array.IndexOf(buffers, player.BufferMb), i => player.BufferMb = buffers[i]),
-                    Toggle("预载下一集", "Emby 剧集播放到 80% 后，按读取缓存上限预载下一集。会使用额外流量和临时磁盘空间。",
+                    Select("读取缓存上限", "当前视频缓存按需占用内存。播放高码率视频或网络不稳定时可适当调大。",
+                        buffers.Select(n => $"{n} MiB").ToArray(), buffers.IndexOf(VideoCachePolicy.NormalizeMiB(player.BufferMb)),
+                        i => player.BufferMb = buffers[i]),
+                    Toggle("预载下一集", "Emby 剧集播放至 80% 后，按读取缓存上限预载下一集，另占流量和临时磁盘空间。",
                         player.PreloadNextEpisode, v => player.PreloadNextEpisode = v)),
                 new SettingsGroup("播放窗口",
                     Toggle("开始时全屏", "打开播放器后进入全屏模式。", player.FullScreen, v => player.FullScreen = v))),
@@ -93,6 +95,19 @@ public partial class MainWindow
                             if (SubtitleTranslationDialog.Create(this, _app).ShowDialog() == true) InvalidatePages();
                         }),
                         "配置翻译 大模型 API 密钥 OpenAI 双语字幕 实时字幕 语音识别")),
+                new SettingsGroup("语音识别",
+                    Setting("语音模型", "在本机生成实时字幕。播放时需手动开启。", () => speech.ModelPicker(width: 268),
+                        "Whisper Tiny Base Small Large v3 Turbo"),
+                    Setting("本地模型", "下载、导入、校验或移除语音模型。", () => Btn("管理模型", () =>
+                    {
+                        SpeechModelDialog.Create(this, _app).ShowDialog();
+                        speech.RefreshModels();
+                    }), "管理模型 Hugging Face GGML"),
+                    Setting("识别语言", "选择音轨中的语言，不确定时可自动检测。", () => speech.LanguagePicker(200)),
+                    Setting("仅使用 CPU", "显卡不兼容或播放卡顿时可尝试开启。", speech.CpuOnly),
+                    Setting("缓存识别结果", "加密保存在本机，适用于本地视频和部分 Emby 原文件。直接识别播放声音时不缓存。", speech.CacheResults),
+                    Setting("直接识别播放声音", "仅保存偏好。播放时手动开启实时字幕后，Windows 11 会读取本播放器及其子进程的声音。",
+                        () => speech.PlaybackAudio(), "音频采集")),
                 new SettingsGroup("字幕显示",
                     Toggle("显示字幕", "自动查找内封、外挂和同名字幕。", player.Subtitles, v => player.Subtitles = v),
                     Numeric("字幕大小", "按原始字号缩放。", .5, 2.5, player.SubtitleScale, .1, "×", x => player.SubtitleScale = x)),

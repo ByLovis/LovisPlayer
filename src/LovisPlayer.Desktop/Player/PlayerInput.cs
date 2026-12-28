@@ -427,15 +427,17 @@ internal sealed partial class PlayerWindow
         _ui.Marks.Update(_chapters.Chapters, _duration, skips?.Intro, skips?.Credits);
     }
 
+    private Task ApplyPairPositionAsync(int value) =>
+        Engine.SetAsync("file-local-options/secondary-sub-pos", Number(value));
+
     private void SetSubtitlePosition(bool secondary, int requested)
     {
-        if (TranslationActive)
+        if (BilingualMode)
         {
             int value = Math.Clamp(requested, 40, 100);
             if (value == _pairPosition) return;
             _pairPosition = value;
-            Run(() => Task.WhenAll(Engine.SetAsync("file-local-options/sub-pos", Number(value)),
-                Engine.SetAsync("file-local-options/secondary-sub-pos", Number(value))));
+            if (TranslationActive) Run(() => ApplyPairPositionAsync(value));
             if (_primaryPlacement != null) _primaryPlacement.Value = value;
             return;
         }
@@ -455,7 +457,7 @@ internal sealed partial class PlayerWindow
     {
         bool secondary = modifiers == (ModifierKeys.Control | ModifierKeys.Shift);
         if (key is not (Key.Up or Key.Down) || (!secondary && modifiers != ModifierKeys.Control)) return false;
-        if (TranslationActive)
+        if (BilingualMode)
         {
             SetSubtitlePosition(false, _pairPosition + (key == Key.Up ? -1 : 1));
             Message($"双语字幕位置  {_pairPosition}%");
@@ -482,7 +484,7 @@ internal sealed partial class PlayerWindow
         if (_subtitleToggle != null) _subtitleToggle.IsChecked = enabled;
         string visibility = enabled ? "yes" : "no";
         string prefix = _session?.LocalSubtitleVisibility == true ? "file-local-options/" : "";
-        if (TranslationActive) return Engine.SetAsync(prefix + "sub-visibility", visibility);
+        if (TranslationActive) return Engine.SetAsync(prefix + "secondary-sub-visibility", visibility);
         return Task.WhenAll(Engine.SetAsync(prefix + "sub-visibility", visibility),
             Engine.SetAsync(prefix + "secondary-sub-visibility", visibility));
     }

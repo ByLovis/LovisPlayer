@@ -66,28 +66,50 @@ internal static partial class EngineTests
             state.Tracks.Any(t => t.Secondary && t.Title == "Other"));
         var before = engine.Snapshot;
         long load = before.LoadId;
+        string? sourcePosition = await engine.GetAsync("sub-pos");
+        string? secondaryStyle = await engine.GetAsync("secondary-sub-ass-override");
+        async Task CheckPairAsync(string target)
+        {
+            var tracks = engine.Snapshot.Tracks;
+            Check(tracks.Count(t => t.Type == "sub" && t.Selected) == 2 &&
+                tracks.Any(t => t is
+                {
+                    Type: "sub", Id: 1, Title: "Source", External: true, Selected: true,
+                    Secondary: false, Translated: false
+                }) && await engine.GetAsync("sid") == "1" &&
+                int.TryParse(await engine.GetAsync("secondary-sid"), out int secondary) &&
+                tracks.Any(t => t.Id == secondary && t is { Type: "sub", Selected: true, Secondary: true, Translated: true }),
+                "translation must leave the original decoder selected and replace only the secondary subtitle");
+            Check(await engine.GetAsync("sub-visibility") == "no" && await engine.GetAsync("secondary-sub-visibility") == "yes" &&
+                (await engine.GetAsync("secondary-sub-text"))?.ReplaceLineEndings("\n") == target + "\nLook up.",
+                "the secondary track must display both lines once, with the translation above the source");
+            Check(sourcePosition != null && await engine.GetAsync("sub-pos") == sourcePosition &&
+                await engine.GetAsync("sub-ass-override") == "strip",
+                "installing a bilingual subtitle must preserve the source position and style");
+        }
         var original = await engine.ReadExternalSubtitlesAsync(load, 1, ct);
         Check(original.SequenceEqual(cues), "external subtitle lines differ from isolated reader");
         await engine.ApplyTranslationAsync(load, 1, cues, lines, "zh-CN", ct).WaitAsync(Limit);
-        Check(engine.Snapshot.Tracks.Any(t => t.Translated && t.Selected && !t.Secondary) &&
-            engine.Snapshot.Tracks.Any(t => t.Title == "Source" && t.Secondary), "incorrect bilingual lane selection");
-        Check((await engine.GetAsync("sub-text"))?.ReplaceLineEndings("\n") == "抬头看。\nLook up." &&
-            await engine.GetAsync("secondary-sub-visibility") == "no", "bilingual cue must appear only on the combined track");
+        await CheckPairAsync(lines[0]);
         Check((await engine.ReadExternalSubtitlesAsync(load, 1, ct)).SequenceEqual(cues), "refresh read its own translation");
         await engine.ApplyTranslationAsync(load, 1, cues, ["看上面。", lines[1]], "zh-CN", ct).WaitAsync(Limit);
+        await CheckPairAsync("看上面。");
         Check(engine.Snapshot.Tracks.Count(t => t.Type == "sub") == 3 && engine.Snapshot.Paused &&
             engine.Snapshot.Position == before.Position && before.RestartCount == engine.Snapshot.RestartCount,
             "refresh created duplicate tracks, resumed or sought playback");
         await Expect<OperationCanceledException>(() => engine.ApplyTranslationAsync(load + 1, 1, cues, lines, "zh-CN", ct));
         await engine.ClearTranslationAsync(load);
         Check(engine.Snapshot.Tracks.Count(t => t.Type == "sub") == 2 && await engine.GetAsync("sid") == "1" &&
+            await engine.GetAsync("sub-visibility") == "yes" &&
             await engine.GetAsync("secondary-sid") == "2" && await engine.GetAsync("secondary-sub-visibility") == "yes" &&
             await engine.GetAsync("sub-ass-override") == "strip" &&
+            await engine.GetAsync("secondary-sub-ass-override") == secondaryStyle &&
             await engine.GetAsync("sub-ass-force-margins") == "no" && await engine.GetAsync("sub-ass-scale-with-window") == "no" &&
             await engine.GetAsync("secondary-sub-pos") == "21.000000", "restoring original lanes and text style");
         await engine.ApplyTranslationAsync(load, 1, cues, lines, "zh-CN", ct);
         await engine.LoadAsync(sample.Video, 1).WaitAsync(Limit);
-        Check(!engine.Snapshot.Tracks.Any(t => t.Translated) && await engine.GetAsync("sub-ass-override") == "strip" &&
+        Check(!engine.Snapshot.Tracks.Any(t => t.Translated) && await engine.GetAsync("sub-visibility") == "yes" &&
+            await engine.GetAsync("sub-ass-override") == "strip" &&
             await engine.GetAsync("secondary-sub-pos") == "21.000000", "local translation style leaked to next item");
         Console.WriteLine("PASS  Subtitle translation · context, validation, whole-track extraction, dual lanes, refresh and restore.");
     }

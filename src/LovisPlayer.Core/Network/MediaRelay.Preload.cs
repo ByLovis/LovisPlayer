@@ -71,7 +71,7 @@ public sealed partial class MediaRelay
     /// </summary>
     public Task<long> PreloadAsync(string address, long budget, Func<bool>? defer = null, CancellationToken ct = default)
     {
-        if (budget is <= 0 or > 2L * 1024 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(budget));
+        if (budget is <= 0 or > VideoCachePolicy.MaxBytes) throw new ArgumentOutOfRangeException(nameof(budget));
         lock (_disposeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -160,6 +160,10 @@ public sealed partial class MediaRelay
                 if (prefix == null)
                 {
                     target = Math.Min(budget, part.Total);
+                    // Speculative downloads must leave room for other applications.
+                    // Do this on the worker, once the actual object size is known.
+                    var drive = new DriveInfo(Path.GetPathRoot(Path.GetTempPath())!);
+                    if (drive.AvailableFreeSpace < target + 512L * 1024 * 1024) return 0;
                     prefix = new MediaPrefix(path, part.Range, part.Response);
                     Volatile.Write(ref _prefix, prefix);
                 }

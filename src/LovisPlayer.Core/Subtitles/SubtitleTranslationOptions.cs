@@ -72,6 +72,31 @@ public sealed record SubtitleCue(int StartMs, int EndMs, string Text)
     public const int MaxCount = 25000;
     public const int MaxLength = 4096;
 
+    /// <summary>Comparison only. Preserve speaker labels, case and punctuation in the dialogue.</summary>
+    public static string NormalizeText(string text)
+    {
+        static bool Han(char c) => c is >= '\u3400' and <= '\u9fff' or >= '\uf900' and <= '\ufaff';
+
+        Span<char> buffer = text.Length <= 512 ? stackalloc char[text.Length] : new char[text.Length];
+        int count = 0;
+        bool space = false;
+        foreach (char c in text)
+        {
+            if (c is '\u200b' or '\ufeff') continue;
+            if (char.IsWhiteSpace(c))
+            {
+                space = count != 0;
+                continue;
+            }
+            // A line break in Chinese can occur in the middle of a word.
+            if (space && !(Han(buffer[count - 1]) && Han(c))) buffer[count++] = ' ';
+            space = false;
+            buffer[count++] = c;
+        }
+        var value = buffer[..count].SequenceEqual(text.AsSpan()) ? text : new string(buffer[..count]);
+        return value.IsNormalized() ? value : value.Normalize();
+    }
+
     public static bool IsText(string? codec) => codec?.ToLowerInvariant() is
         "ass" or "ssa" or "subrip" or "srt" or "webvtt" or "vtt" or "mov_text" or "text" or
         "sami" or "microdvd" or "subviewer" or "subviewer1" or "mpl2" or "lrc" or "ttml" or "realtext";

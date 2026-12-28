@@ -41,6 +41,8 @@ internal sealed class SettingsStore
             {
                 var value = JsonSerializer.Deserialize<PlayerSettings>(data, Json) ?? throw new JsonException();
                 Validate(value);
+                // Normalize only persisted preferences. Programmatic playback may use a smaller budget.
+                value.Player.BufferMb = VideoCachePolicy.NormalizeMiB(value.Player.BufferMb);
                 MigrateStreamRules(value.SkipRules);
                 Value = value;
                 _savedContent = SHA256.HashData(data);
@@ -81,7 +83,8 @@ internal sealed class SettingsStore
         if (!Enum.IsDefined(value.VersionPreference)) value.VersionPreference = MediaVersionPreference.ServerOrder;
         // Nullable annotations do not cover elements inside collections.
         if (value.Sources is null || value.History is null || value.SkipRules is null ||
-            value.Player is null || value.Danmaku is null || value.SubtitleTranslation is null || value.Sources.Any(s => s is null) ||
+            value.Player is null || value.Danmaku is null || value.SubtitleTranslation is null ||
+            value.SpeechRecognition is null || value.Sources.Any(s => s is null) ||
             value.History.Any(h => h is null) || value.SkipRules.Values.Any(r => r is null))
             throw new JsonException();
 

@@ -173,14 +173,20 @@ public sealed class PlaybackBytes(int capacityMiB)
         public long Number;
         private readonly byte[] _data = new byte[PageSize];
         private readonly ulong[] _valid = new ulong[PageSize / 64];
+        private int _prefix;
 
-        public void Invalidate() => Array.Clear(_valid);
+        public void Invalidate()
+        {
+            _prefix = 0;
+            Array.Clear(_valid);
+        }
 
         public bool Contains(int offset) => (_valid[offset / 64] & (1UL << (offset % 64))) != 0;
 
         public void Write(int start, ReadOnlySpan<byte> data)
         {
             data.CopyTo(_data.AsSpan(start));
+            if (start <= _prefix) _prefix = Math.Max(_prefix, start + data.Length);
             int last = start + data.Length - 1;
             int firstWord = start / 64, lastWord = last / 64;
             ulong from = ulong.MaxValue << (start % 64);
@@ -196,7 +202,9 @@ public sealed class PlaybackBytes(int capacityMiB)
 
         public int Read(int start, Span<byte> destination)
         {
-            int count = 0;
+            // Sequential packets normally fill a whole page. Walk coverage
+            // bits only for fragments beyond the known contiguous prefix.
+            int count = Math.Max(0, _prefix - start);
             while (count < destination.Length)
             {
                 int at = start + count;

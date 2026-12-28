@@ -68,9 +68,13 @@ internal static partial class Program
                     await LiveCaptionTests.RunAsync(args[1], args[2], args[3]);
                 else if (args is ["--open-link"]) await OpenLinkAsync(Console.ReadLine());
                 else if (args is ["--source-threads"]) await SourceThreadChecksAsync();
+                else if (args is ["--speech-settings"]) await SpeechSettingsChecksAsync();
+                else if (args is ["--cache-settings"]) await CacheSettingsChecksAsync();
+                else if (args is ["--cache-limit", "256" or "512" or "1024" or "2048" or "4096" or "8192"])
+                    await StreamTranslationAsync(Console.ReadLine(), 4, int.Parse(args[1]), args[0]);
                 else if (args is ["--stream-translation", _, _, "--speech" or "--speech-ahead" or "--emby-audio", var speechModel])
                     await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args[3], speechModel);
-                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby"])
+                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby" or "--buffer-compare" or "--steady" or "--wide-buffer"])
                     await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args.Last());
                 else if (args is ["--live-models"])
                 {

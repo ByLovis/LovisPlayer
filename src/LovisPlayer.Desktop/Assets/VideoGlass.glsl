@@ -147,7 +147,7 @@ bool lv_contains(vec2 p, int a, int b)
     return all(greaterThanEqual(p, lv_point(a))) && all(lessThan(p, lv_point(b)));
 }
 
-vec4 lv_glass(vec2 p, int a, int b, float radius, float scale)
+vec4 lv_glass(vec2 p, int a, int b, float radius, float scale, bool drawer)
 {
     vec2 lo = lv_point(a);
     vec2 hi = lv_point(b);
@@ -159,11 +159,11 @@ vec4 lv_glass(vec2 p, int a, int b, float radius, float scale)
     float dist = length(dir);
     if (dist >= r) return HOOKED_tex(HOOKED_pos);
     float t = dist / max(1.0, r);
-    // Air/glass boundary: a gentle magnification, an inward shoulder, then
-    // the neighboring image folds into the rim. Never add light or clip HDR.
+    // Refraction at the rim. Keep the wide drawer's blur centred on the
+    // original video pixel even when a change of menu moves its midpoint.
     vec2 normal = dir / max(dist, 0.001);
-    vec2 offset = normal * (t * t * (4.3 * t - 3.55) * r)
-                - clamp(local * 0.035, vec2(-2.2), vec2(2.2));
+    vec2 offset = normal * (t * t * (4.3 * t - 3.55) * r);
+    if (!drawer) offset -= clamp(local * 0.035, vec2(-2.2), vec2(2.2));
     vec2 stepUV = scale * HOOKED_pt;
     vec2 uv = HOOKED_pos + stepUV * offset;
     vec2 d = stepUV * mix(1.9, 0.48, t);
@@ -187,7 +187,8 @@ vec4 hook()
     int a, b;
     float r;
     float scale = lv_scale;
-    if (lv_contains(p, lv_a0, lv_b0)) { a = lv_a0; b = lv_b0; r = 12.0; } // Drawer
+    bool drawer = lv_contains(p, lv_a0, lv_b0);
+    if (drawer) { a = lv_a0; b = lv_b0; r = 12.0; }
     else if (lv_contains(p, lv_a1, lv_b1)) { a = lv_a1; b = lv_b1; r = 12.0; } // Status
     else if (lv_contains(p, lv_a2, lv_b2)) { a = lv_a2; b = lv_b2; r = 12.0; } // Skip
     else if (lv_contains(p, lv_a3, lv_b3)) { a = lv_a3; b = lv_b3; r = 10.0; } // Message
@@ -202,5 +203,5 @@ vec4 hook()
     else if (lv_contains(p, lv_a12, lv_b12)) { a = lv_a12; b = lv_b12; r = 6.0; scale = lv_badge_scale; } // Video format
     else if (lv_contains(p, lv_a13, lv_b13)) { a = lv_a13; b = lv_b13; r = 6.0; scale = lv_badge_scale; } // Audio format
     else return HOOKED_tex(HOOKED_pos);
-    return lv_glass(p, a, b, r, scale);
+    return lv_glass(p, a, b, r, scale, drawer);
 }

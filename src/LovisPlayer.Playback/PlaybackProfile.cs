@@ -14,7 +14,6 @@ internal sealed record PlaybackProfile
     {
         _hdr = options.Hdr;
         _peakNits = options.PeakNits == 0 ? 0 : Math.Clamp(options.PeakNits, 100, 10000);
-        int cache = options.CacheLimitMiB;
         _settings["hwdec"] = headless ? "no" : options.Decoder switch
         {
             DecoderMode.Software => "no",
@@ -33,8 +32,11 @@ internal sealed record PlaybackProfile
         _settings["sub-pos"] = Invariant(options.SubtitlePosition);
         _settings["secondary-sub-pos"] = Invariant(options.SecondarySubtitlePosition);
         _settings["sub-ass-override"] = options.PlainTextAss ? "strip" : "scale";
-        _settings["demuxer-max-bytes"] = $"{cache}MiB";
-        _settings["demuxer-max-back-bytes"] = $"{Math.Clamp(cache / 4, 8, 128)}MiB";
+        // mpv parses MiB as int64. Keep the unit here so a 2–8 GiB budget never passes
+        // through a 32-bit byte count. Both queues grow only as packets arrive.
+        int forwardMiB = options.CacheLimitMiB;
+        _settings["demuxer-max-bytes"] = FormattableString.Invariant($"{forwardMiB}MiB");
+        _settings["demuxer-max-back-bytes"] = FormattableString.Invariant($"{Math.Clamp(forwardMiB / 4, 8, 128)}MiB");
         _settings["audio-spdif"] = options.Passthrough && !headless ? "ac3,eac3,dts,dts-hd,truehd" : "";
         _settings["tone-mapping"] = options.ToneMapping switch
         {
@@ -118,9 +120,13 @@ internal sealed record PlaybackProfile
             ["tls-verify"] = "yes",
             ["network-timeout"] = "15",
             ["cache"] = "auto",
-            ["cache-secs"] = "45",
-            ["cache-pause-wait"] = "1.5",
+            // Match mpv's 1000-hour network ceiling so demuxer-max-bytes or EOF
+            // normally stops prefetch. Local playback keeps its short read-ahead.
+            ["cache-secs"] = "3600000",
             ["demuxer-readahead-secs"] = "2",
+            // Start immediately and resume after a short refill, even on a large budget.
+            ["demuxer-cache-wait"] = "no",
+            ["cache-pause-wait"] = "1.5",
             ["volume-max"] = "100",
             ["audio-pitch-correction"] = "yes",
             ["audio-file-auto"] = "exact",

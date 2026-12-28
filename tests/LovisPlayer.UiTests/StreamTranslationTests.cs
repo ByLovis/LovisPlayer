@@ -1,10 +1,15 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
 using LovisPlayer.Core;
 using LovisPlayer.Desktop;
+using LovisPlayer.Desktop.Controls;
 using LovisPlayer.Desktop.Services;
 using LovisPlayer.Playback;
 
@@ -42,16 +47,18 @@ internal static partial class Program
     private static async Task StreamTranslationAsync(string? url, int sid, int at, string mode, string? speechModel = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || sid < 1 || at < 0 ||
-            !SubtitleTranslationOptions.HasOpenAiKey) throw new TestFailure("A remote input and OPENAI_API_KEY are required.");
+            mode != "--cache-limit" && !SubtitleTranslationOptions.HasOpenAiKey)
+            throw new TestFailure("A remote input and, for translation, OPENAI_API_KEY are required.");
         bool sidecar = mode == "--sidecar";
         var root = Directory.CreateTempSubdirectory("LovisPlayer-stream-");
         try
         {
-            int limit = mode == "--speech-ahead" ? 9 : 7;
+            int limit = mode is "--buffer-compare" or "--steady" or "--wide-buffer" ? 14 : mode == "--speech-ahead" ? 9 : 7;
             var calls = new LiveCalls(limit);
             using var app = new PlayerServices(root.FullName, translationHttp: new(calls));
             app.Settings.Player = new() { Mute = true, Volume = 0, Resume = false, AutoNext = false };
-            if (mode != "--speech-ahead") app.Settings.Player.BufferMb = 32;
+            if (mode == "--cache-limit") app.Settings.Player.BufferMb = at;
+            else if (mode != "--wide-buffer") app.Settings.Player.BufferMb = mode == "--speech-ahead" ? 64 : 32;
             app.Settings.KeepHistory = app.Settings.ReportProgress = app.Settings.Danmaku.Enabled = false;
             app.Settings.SubtitleTranslation = new()
             {
@@ -90,6 +97,9 @@ internal static partial class Program
                 var ui = player.OwnedWindows.OfType<PlayerOverlay>().Single();
                 T Control<T>(string name) where T : FrameworkElement => Descendants<T>(ui.DrawerItems)
                     .Single(t => AutomationProperties.GetName(t) == name);
+                void Enable(bool value) => Control<CheckBox>("在线字幕翻译").IsChecked = value;
+                string Status() => Control<TextBlock>("翻译状态").Text;
+                bool Active() => player.State.Tracks.Any(t => t.Translated && t.Selected);
                 async Task Wait(Func<bool> ready, string stage)
                 {
                     var elapsed = Stopwatch.StartNew();
@@ -100,10 +110,16 @@ internal static partial class Program
                         await Task.Delay(40);
                     }
                 }
-                await Wait(() => player.State.Started && player.State.Tracks.Any(t => t.Type == "sub" && t.Id == sid), "playback");
+                await Wait(() => player.State.Started && (mode == "--cache-limit" ||
+                    player.State.Tracks.Any(t => t.Type == "sub" && t.Id == sid)), "playback");
                 var engine = (MpvPlayer)typeof(PlayerWindow).GetProperty("Engine", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .GetValue(player)!;
                 await engine.SetAsync("pause", "yes");
+                if (mode == "--cache-limit")
+                {
+                    await MeasureCacheLimitAsync(engine, at);
+                    return;
+                }
                 if (sidecar)
                 {
                     // Exercise the full-track reader using only actual dialogue from this
@@ -121,6 +137,42 @@ internal static partial class Program
                     Console.WriteLine($"  Network text track has {cues.Length} cues. Single-line source selected.");
                 }
                 await engine.SetAsync("sid", sid.ToString());
+                if (mode == "--buffer-compare")
+                {
+                    await Wait(() => player.State.Paused && player.State.Tracks.Any(t =>
+                        t.Id == sid && t.Type == "sub" && t.Selected), "source selection");
+                    player.Reveal();
+                    Fire(ui.Subtitle);
+                    var session = (MediaSession)typeof(PlayerWindow).GetField("_session",
+                        BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+                    const long mib = 1024 * 1024;
+                    foreach (var (pos, translate) in new[] { (at, false), (at + 300, true), (at, true), (at + 300, false) })
+                    {
+                        long bytes = session.Received ?? throw new TestFailure("Missing relay counter.");
+                        long restart = player.State.RestartCount;
+                        var timer = Stopwatch.StartNew();
+                        await engine.CommandAsync("seek", pos.ToString(), "absolute+exact");
+                        await Wait(() => player.State.RestartCount > restart && !player.State.Seeking &&
+                            Math.Abs(player.State.Position - pos) < .2, "measurement seek");
+                        double ready = timer.Elapsed.TotalSeconds;
+                        if (translate) Enable(true);
+                        await Wait(() => session.Received >= bytes + 24 * mib, "24 MiB of network data");
+                        double seconds = timer.Elapsed.TotalSeconds;
+                        long received = session.Received!.Value - bytes;
+                        await Wait(() => player.State.Cache.Bytes >= 30 * mib, "30 MiB demuxer buffer");
+                        double buffered = timer.Elapsed.TotalSeconds;
+                        if (translate) await Wait(() => Active() && Status().Contains("已翻译"), "active translation");
+                        Console.WriteLine($"  at={pos} translation={translate} seek={ready:F2}s rate={received / seconds / mib:F2}MiB/s " +
+                            $"to30MiB={buffered:F2}s restarts={player.State.RestartCount - restart} requests={calls.Sent}");
+                        if (translate)
+                        {
+                            Enable(false);
+                            await Wait(() => !Active(), "disable between measurements");
+                        }
+                    }
+                    Console.WriteLine("PASS  Paired live playback buffer measurements.");
+                    return;
+                }
                 await engine.CommandAsync("seek", at.ToString(), "absolute+exact");
                 await Wait(() => player.State.Paused && !player.State.Seeking && Math.Abs(player.State.Position - at) < .2 &&
                     player.State.Tracks.Any(t => t.Id == sid && t.Type == "sub" && t.Selected), "subtitle selection");
@@ -150,6 +202,7 @@ internal static partial class Program
                 }
                 player.Reveal();
                 Fire(ui.Subtitle);
+                if (mode == "--steady") await CheckDrawerGlassAsync(player, ui, engine);
                 if (speechModel != null)
                 {
                     var models = Directory.CreateDirectory(Path.Combine(root.FullName, "speech-models"));
@@ -287,10 +340,20 @@ internal static partial class Program
                     await DiagnosticLogChecks.RunAsync(app.Log, root.FullName);
                     return;
                 }
-                void Enable(bool value) => Control<CheckBox>("在线字幕翻译").IsChecked = value;
-                string Status() => Control<TextBlock>("翻译状态").Text;
-                bool Active() => player.State.Tracks.Any(t => t.Translated && t.Selected);
                 double firstBoundary = await StableBuffer();
+                var videoSession = (MediaSession)typeof(PlayerWindow).GetField("_session",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+                var network = videoSession.Received;
+                double lastCue = 0;
+                if (mode == "--wide-buffer")
+                {
+                    var current = await engine.ReadDecodedSubtitlesAsync(player.State.LoadId, sid, CancellationToken.None);
+                    lastCue = current.Where(c => c.StartMs < firstBoundary * 1000).Max(c => c.EndMs) / 1000d;
+                    Console.WriteLine($"  Shared={videoSession.HasPlaybackBuffer}, original={current.Length}, network={network / 1048576d:F2} MiB.");
+                }
+                var activeCue = mode == "--advance"
+                    ? (await engine.ReadDecodedSubtitlesAsync(player.State.LoadId, sid, CancellationToken.None))
+                        .First(c => c.StartMs <= at * 1000 && c.EndMs > at * 1000) : null;
                 var elapsed = Stopwatch.StartNew();
                 Enable(true);
                 string last = "";
@@ -312,15 +375,52 @@ internal static partial class Program
                 }, "first translated section");
                 double total = elapsed.Elapsed.TotalSeconds;
                 if (first < 0 || !player.State.Paused || Math.Abs(player.State.Position - at) > .2 ||
-                    await engine.GetAsync("secondary-sub-visibility") != "no" || await engine.GetAsync("secondary-sid") != sid.ToString())
+                    await engine.GetAsync("sub-visibility") != "no" || await engine.GetAsync("sid") != sid.ToString())
                     throw new TestFailure("Source visibility, position or paused state changed.");
                 Console.WriteLine($"  First publication {first:F2}s, section complete {total:F2}s, requests {calls.Sent}, peak {calls.Peak}.");
                 if (calls.Sent < 1 || calls.Peak > 3 || sidecar && (calls.Peak < 2 || first >= total))
                     throw new TestFailure("Unexpected request count or missing progressive publication.");
-                var text = await engine.GetAsync("sub-text");
+                var text = await engine.GetAsync("secondary-sub-text");
                 if (text?.Any(c => c is >= '\u4e00' and <= '\u9fff') != true)
                     throw new TestFailure("No Chinese text at the selected playhead.");
                 await MeasurePairAsync(engine, sidecar);
+                if (mode == "--wide-buffer")
+                {
+                    Console.WriteLine($"  After enabling: {player.State.Cache.Bytes / 1048576d:F2} MiB, {player.State.Cache.Seconds:F2}s, " +
+                        $"network delta={(videoSession.Received - network) / 1048576d:F2} MiB.");
+                    if (lastCue < at + 180 || player.State.Cache.Bytes < 250L * 1048576)
+                        throw new TestFailure("Expected more than two translation windows.");
+                    string? firstTrack = await engine.GetAsync("secondary-sid");
+                    var progress = typeof(PlayerWindow).GetField("_translationProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    var clock = Stopwatch.StartNew();
+                    double through = 0;
+                    while (through < lastCue - .2 || (double)progress.GetValue(player)! < 100)
+                    {
+                        await Task.Delay(300);
+                        await app.Log.FlushAsync();
+                        foreach (string path in Directory.EnumerateFiles(app.Log.DirectoryPath, "events-*.jsonl"))
+                        {
+                            using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                            using var log = new StreamReader(input);
+                            while (log.ReadLine() is { } line)
+                            {
+                                using var record = System.Text.Json.JsonDocument.Parse(line);
+                                var entry = record.RootElement;
+                                if (entry.GetProperty("event").GetString() == "TranslationWindowReady")
+                                    through = Math.Max(through, entry.GetProperty("position").GetDouble() + entry.GetProperty("duration").GetDouble());
+                            }
+                        }
+                        if (clock.Elapsed.TotalSeconds > 80 || !Active() || firstTrack != await engine.GetAsync("secondary-sid"))
+                            throw new TestFailure($"Translation stalled or swapped tracks during paused prefetch at {through:F2}s.");
+                    }
+                    if (videoSession.Received - network > 1048576 || calls.Sent == 0)
+                        throw new TestFailure("Unexpected additional upstream traffic while translating a paused buffer.");
+                    Console.WriteLine($"PASS  Paused translation reached {through:F2}s, last cue {lastCue:F2}s with a stable track. {calls.Sent} requests.");
+                    Enable(false);
+                    await Wait(() => !Active(), "deactivation after large buffer");
+                    await DiagnosticLogChecks.RunAsync(app.Log, root.FullName);
+                    return;
+                }
                 if (sidecar)
                 {
                     player.Width = 820;
@@ -335,25 +435,28 @@ internal static partial class Program
                 Enable(true);
                 await Wait(() => Active() && Status().Contains("已使用本地译文"), "section cache");
                 if (calls.Sent != sent) throw new TestFailure("Translation cache unexpectedly called API.");
+                if (mode == "--steady") await CheckSteadyTranslationAsync(ui, engine, sid);
                 if (mode is "--emby" or "--advance" && at + 80 < player.State.Duration)
                 {
                     int next = at + 41;
                     await engine.CommandAsync("seek", next.ToString(), "absolute+exact");
                     await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - next) < .3 &&
                         Active() && Status().Contains("已翻译"), "following decoded subtitle seek");
-                    if (calls.Sent <= sent || await engine.GetAsync("sub-text") is not { Length: > 0 } nextText ||
+                    if (calls.Sent <= sent || await engine.GetAsync("secondary-sub-text") is not { Length: > 0 } nextText ||
                         !nextText.Any(c => c is >= '\u4e00' and <= '\u9fff'))
                         throw new TestFailure("Missing translated dialogue after seek.");
                     int afterSeek = calls.Sent;
                     await engine.CommandAsync("seek", at.ToString(), "absolute+exact");
                     await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - at) < .3 &&
                         Active() && Status().Contains("已使用本地译文"), "cached dialogue after return seek");
-                    if (calls.Sent != afterSeek || await engine.GetAsync("sub-text") != text)
+                    if (calls.Sent != afterSeek || await engine.GetAsync("secondary-sub-text") != text)
                         throw new TestFailure("Previous translation changed or was re-requested on seek.");
                     Console.WriteLine($"PASS  Decoded subtitle seek and return. {calls.Sent} requests total.");
                 }
                 Enable(false);
                 await Wait(() => !Active(), "deactivation");
+                if (activeCue != null) await CheckRepeatedCueAsync(engine, sid, text, activeCue);
+                if (mode == "--steady") await engine.SetAsync("pause", "yes");
                 await DiagnosticLogChecks.RunAsync(app.Log, root.FullName, firstBoundary: sidecar ? null : firstBoundary);
                 Console.WriteLine("PASS  Network playback, genuine translation, original restoration, scoped cache.");
             }
@@ -371,14 +474,211 @@ internal static partial class Program
         finally { root.Delete(recursive: true); }
     }
 
+    // Inspect the physical GPU lens during the actual open animation. Only the contents
+    // may translate. Slot 0 is relative to the picture, not to the letterboxed window.
+    private static async Task CheckDrawerGlassAsync(PlayerWindow player, PlayerOverlay ui, MpvPlayer engine)
+    {
+        ui.UpdateLayout();
+        var timer = Stopwatch.StartNew();
+        var dpi = VisualTreeHelper.GetDpi(ui);
+        var viewport = engine.Snapshot.Viewport;
+        int Corner(Point p)
+        {
+            Point q = ui.Drawer.TranslatePoint(p, ui.LayerRoot);
+            int x = (int)Math.Round(q.X * dpi.DpiScaleX) - viewport.Left;
+            int y = (int)Math.Round(q.Y * dpi.DpiScaleY) - viewport.Top;
+            return (x & 0xffff) | (y << 16);
+        }
+        (int, int) Bounds() => (Corner(default), Corner(new(ui.Drawer.ActualWidth, ui.Drawer.ActualHeight)));
+        var bounds = Bounds();
+        bool glass = LiquidGlass.CanIlluminate(ui) && !player.VideoGlassCooling &&
+            engine.Snapshot.Diagnostics.Renderer.StartsWith("gpu-next", StringComparison.Ordinal);
+        int moving = 0, settled = 0;
+        do
+        {
+            if (!ui.Drawer.IsVisible || Bounds() != bounds)
+                throw new TestFailure("Drawer glass moved with its content during opening.");
+            bool sliding = Math.Abs(ui.DrawerItems.RenderTransform.Value.OffsetX) > .01 || ui.Drawer.Opacity < .999;
+            if (glass)
+            {
+                string[] options = (await engine.GetAsync("glsl-shader-opts") ?? "").Split(',', StringSplitOptions.TrimEntries);
+                int Slot(string key)
+                {
+                    string? entry = options.FirstOrDefault(s => s.StartsWith(key, StringComparison.Ordinal));
+                    return entry != null && int.TryParse(entry.AsSpan(key.Length), CultureInfo.InvariantCulture, out int value)
+                        ? value : 0;
+                }
+                var actual = (Slot("lv_a0="), Slot("lv_b0="));
+                // Visibility and layout first queue the lens on the mpv worker.
+                if (actual != (0, 0))
+                {
+                    if (actual != bounds) throw new TestFailure("VideoGlass sampled outside the drawer bounds.");
+                    if (sliding) moving++;
+                    else if (timer.ElapsedMilliseconds >= 220) settled++;
+                }
+            }
+            await Task.Delay(16);
+        } while (timer.ElapsedMilliseconds < 300 || glass && settled == 0 && timer.ElapsedMilliseconds < 1200);
+        if (glass && settled == 0) throw new TestFailure("No settled drawer lens in the active GPU shader.");
+        Console.WriteLine($"  Fixed drawer bounds, GPU sampling enabled={glass}, moving samples={moving}, settled={settled}.");
+    }
+
+    private static async Task CheckSteadyTranslationAsync(PlayerOverlay ui, MpvPlayer engine, int sid)
+    {
+        // Keep the drawer open until after deactivation. A pause can legitimately clear it.
+        ui.UpdateLayout();
+        T Named<T>(string name) where T : FrameworkElement => Descendants<T>(ui.DrawerItems)
+            .Single(t => AutomationProperties.GetName(t) == name);
+        var toggle = Named<CheckBox>("在线字幕翻译");
+        var status = Named<TextBlock>("翻译状态");
+        var slider = Named<Slider>("双语字幕位置");
+        var ai = Descendants<Button>(ui.DrawerItems).Single(b =>
+            AutomationProperties.GetName(b).EndsWith("（AI 翻译）", StringComparison.Ordinal));
+        var children = ui.DrawerItems.Children.Cast<UIElement>().ToArray();
+        Rect Bounds(FrameworkElement element) => new(element.TranslatePoint(default, ui.LayerRoot), element.RenderSize);
+        var initial = (Bounds(status), Bounds(slider), Bounds(ai), slider.Value);
+        var messages = new List<string> { status.Text };
+        var property = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))!;
+        void Changed(object? sender, EventArgs e) => messages.Add(status.Text);
+
+        // Track snapshots are published immediately on the native worker. A sampler alone
+        // could miss a switch to the original track between two WPF dispatcher turns.
+        var snapshots = new ConcurrentQueue<PlaybackSnapshot>();
+        var before = engine.Snapshot;
+        int prior = before.Tracks.Single(t => t.Translated && t.Selected).Id;
+        int swaps = 0, samples = 0;
+        var bilingual = new HashSet<string>(StringComparer.Ordinal);
+        static bool Han(string line) => line.Any(c => c is >= '\u4e00' and <= '\u9fff');
+        void CheckTracks()
+        {
+            while (snapshots.TryDequeue(out var state))
+            {
+                var main = state.Tracks.SingleOrDefault(t => t.Type == "sub" && t.Selected && t.Secondary);
+                if (state.LoadId != before.LoadId || main is not { Translated: true } ||
+                    !state.Tracks.Any(t => t.Type == "sub" && !t.Secondary && t.Selected && t.Id == sid && !t.Translated))
+                    throw new TestFailure($"Lost the AI or source track after {state.Position - before.Position:F2}s.");
+                if (prior != main.Id) swaps++;
+                prior = main.Id;
+            }
+        }
+        property.AddValueChanged(status, Changed);
+        engine.Changed += snapshots.Enqueue;
+        try
+        {
+            var timer = Stopwatch.StartNew();
+            await engine.SetAsync("pause", "no");
+            while (engine.Snapshot.Position - before.Position < 15)
+            {
+                if (timer.Elapsed.TotalSeconds > 35 || ui.ErrorButtons.IsVisible)
+                    throw new TestFailure("Continuous translation playback stalled.");
+                CheckTracks();
+                if (!ui.Drawer.IsVisible || !children.SequenceEqual(ui.DrawerItems.Children.Cast<UIElement>()) ||
+                    !status.IsDescendantOf(ui.DrawerItems) || !slider.IsDescendantOf(ui.DrawerItems) ||
+                    !toggle.IsDescendantOf(ui.DrawerItems) || !ai.IsDescendantOf(ui.DrawerItems))
+                    throw new TestFailure("The subtitle drawer controls were rebuilt during playback.");
+                if (toggle.IsChecked != true || !Descendants<TextBlock>(ai).Any(t => t.Text == Glyph.Check) ||
+                    initial != (Bounds(status), Bounds(slider), Bounds(ai), slider.Value))
+                    throw new TestFailure("AI selection, status height or subtitle controls moved during playback.");
+                if (messages.Count > 2 || messages.Count == 2 && !messages[1].Contains("已翻译"))
+                    throw new TestFailure("Translation status reverted during background work.");
+                if (await engine.GetAsync("sub-visibility") != "no")
+                    throw new TestFailure("Original source became visible over the combined subtitle track.");
+                var lines = (await engine.GetAsync("secondary-sub-text") ?? "").ReplaceLineEndings("\n").Split('\n')
+                    .Select(SubtitleCue.NormalizeText).Where(s => s.Any(char.IsLetter)).ToArray();
+                var originals = lines.Where(s => !Han(s)).ToArray();
+                var targets = lines.Where(Han).ToArray();
+                // Different speakers can legitimately share a translation.
+                if (originals.Distinct().Count() != originals.Length ||
+                    originals.Length <= 1 && targets.Distinct().Count() != targets.Length)
+                    throw new TestFailure($"Repeated subtitle row at {engine.Snapshot.Position:F2}s.");
+                if (originals.Length > 0 && targets.Length > 0) bilingual.Add(string.Join('\n', originals));
+                samples++;
+                await Task.Delay(80);
+            }
+            CheckTracks();
+            if (samples < 30 || bilingual.Count < 2)
+                throw new TestFailure("Insufficient moving bilingual dialogue to validate playback.");
+            Console.WriteLine($"PASS  Continuous playback {engine.Snapshot.Position - before.Position:F2}s, {samples} samples, " +
+                $"{bilingual.Count} bilingual cues, {swaps} physical AI track changes, {messages.Count - 1} status changes.");
+        }
+        finally
+        {
+            engine.Changed -= snapshots.Enqueue;
+            property.RemoveValueChanged(status, Changed);
+        }
+    }
+
+    private static async Task MeasureCacheLimitAsync(MpvPlayer engine, int limit)
+    {
+        const long mib = 1024L * 1024;
+        string? bytes = await engine.GetAsync("demuxer-max-bytes");
+        string? seconds = await engine.GetAsync("cache-secs");
+        Console.WriteLine($"  Requested {limit} MiB, demuxer-max-bytes={bytes}, cache-secs={seconds}.");
+        if (bytes != (limit * mib).ToString(CultureInfo.InvariantCulture))
+            throw new TestFailure("Native byte budget did not match settings.");
+        var timer = Stopwatch.StartNew();
+        var nextReport = TimeSpan.FromSeconds(10);
+        long previous = -1;
+        var changed = TimeSpan.Zero;
+        while (true)
+        {
+            await Task.Delay(200);
+            var cache = engine.Snapshot.Cache;
+            if (cache.Bytes != previous) changed = timer.Elapsed;
+            previous = cache.Bytes;
+            bool stable = timer.Elapsed - changed > TimeSpan.FromSeconds(3);
+            if (timer.Elapsed >= nextReport || stable || cache.Eof)
+            {
+                Console.WriteLine($"  {timer.Elapsed.TotalSeconds:F2}s, {cache.Bytes / (double)mib:F2} MiB forward, {cache.Seconds:F2}s buffered, eof={cache.Eof}.");
+                nextReport += TimeSpan.FromSeconds(10);
+            }
+            if (stable || cache.Eof)
+            {
+                if (cache.Bytes > (limit + 4) * mib || !cache.Eof && cache.Bytes < limit * mib * 0.98)
+                    throw new TestFailure("Buffer stopped outside the configured byte budget.");
+                Console.WriteLine("PASS  Playback queue reached configured limit or end of input.");
+                return;
+            }
+            if (timer.Elapsed.TotalMinutes > 4) throw new TestFailure("Cache measurement timeout.");
+        }
+    }
+
+    private static async Task CheckRepeatedCueAsync(MpvPlayer engine, int sid, string pair, SubtitleCue cue)
+    {
+        // Reuse dialogue from the playing stream and the actual service answer.
+        // Replay the same packet with a different wrap and a pending translation.
+        var state = engine.Snapshot;
+        string target = SubtitleCue.NormalizeText(pair.Split('\n')[0]);
+        var duplicate = cue with { Text = "\u200b" + cue.Text.Replace(' ', '\n') };
+        Task Publish(string line) => engine.ApplyTranslationAsync(state.LoadId, sid, [cue, duplicate],
+            [line, ""], "zh", CancellationToken.None, partial: true);
+        try
+        {
+            await Publish(target);
+            await Task.Delay(240);
+            string rendered = SubtitleCue.NormalizeText(await engine.GetAsync("secondary-sub-text") ?? "");
+            string id = await engine.GetAsync("secondary-sid") ?? throw new TestFailure("Missing translated sid.");
+            if (rendered != SubtitleCue.NormalizeText(target + " " + cue.Text))
+                throw new TestFailure("A repeated current cue was not rendered as a single pair.");
+            await Publish(target);
+            if (id != await engine.GetAsync("secondary-sid")) throw new TestFailure("Identical content reinstalled.");
+            await Publish(cue.Text);
+            await Task.Delay(240);
+            if (SubtitleCue.NormalizeText(await engine.GetAsync("secondary-sub-text") ?? "") != SubtitleCue.NormalizeText(cue.Text))
+                throw new TestFailure("An unchanged translation repeated the source.");
+            Console.WriteLine("PASS  Overlapping original, identical translation and unchanged subtitle id.");
+        }
+        finally { await engine.ClearTranslationAsync(state.LoadId); }
+    }
+
     private static async Task MeasurePairAsync(MpvPlayer engine, bool single)
     {
         await Task.Delay(300);
         var pair = await engine.CaptureWindowAsync();
-        await engine.SetAsync("sub-visibility", "no");
+        await engine.SetAsync("secondary-sub-visibility", "no");
         await Task.Delay(300);
         var clean = await engine.CaptureWindowAsync();
-        await engine.SetAsync("sub-visibility", "yes");
+        await engine.SetAsync("secondary-sub-visibility", "yes");
         if (pair.Width != clean.Width || pair.Height != clean.Height) throw new TestFailure("Window resized during comparison.");
         // Only count changed pixels. Burned-in subtitles are present in both frames.
         var white = new List<int>();

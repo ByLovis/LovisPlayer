@@ -340,7 +340,7 @@ internal static partial class Program
                 int original = limit.SelectedIndex;
                 limit.SelectedIndex = 0;
                 preload.IsChecked = true;
-                if (new SettingsStore(path).Value.Player is not { PreloadNextEpisode: true, BufferMb: 32 })
+                if (new SettingsStore(path).Value.Player is not { PreloadNextEpisode: true, BufferMb: 256 })
                     throw new TestFailure("Preload and cache budget failed to persist.");
                 await CaptureAsync(shell, "playback-options");
                 preload.IsChecked = false;

@@ -342,7 +342,6 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     {
         var audio = snapshot.Tracks.FirstOrDefault(t => t.Type == "audio" && t.Selected);
         var sub = snapshot.Tracks.FirstOrDefault(t => t is { Type: "sub", Selected: true, Secondary: false });
-        if (sub?.Translated == true) sub = snapshot.Tracks.FirstOrDefault(t => t is { Type: "sub", Secondary: true });
         int? audioIndex = audio?.FfmpegIndex;
         int? subIndex = sub?.FfmpegIndex;
         if (Ticket is { Transcoding: true } ticket)

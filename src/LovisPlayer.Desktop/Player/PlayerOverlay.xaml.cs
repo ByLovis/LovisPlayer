@@ -143,34 +143,38 @@ internal partial class PlayerOverlay : Window
         PlaceMessage();
     }
 
-    private const double DrawerSlide = 24;
+    internal void ResetDrawerMotion()
+    {
+        Drawer.BeginAnimation(OpacityProperty, null);
+        DrawerItems.RenderTransform = Transform.Identity;
+    }
 
     internal void SlideDrawerIn()
     {
         if (!SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast)
         {
-            Drawer.RenderTransform = Transform.Identity;
-            ClipComments();
+            ResetDrawerMotion();
             return;
         }
-        var offset = new TranslateTransform();
-        Drawer.RenderTransform = offset;
-        GlassLayoutChanged?.Invoke();
-        ClipComments();
-        var slide = new DoubleAnimation(DrawerSlide, 0, TimeSpan.FromMilliseconds(185))
+
+        // Keep the video lens, comment exclusion and close button at their final
+        // bounds throughout. Only the list moves, within its 8 DIP right gutter.
+        if (DrawerItems.RenderTransform is not TranslateTransform offset)
+        {
+            DrawerItems.RenderTransform = offset = new TranslateTransform();
+            // Switching between already open menus should not flash the pane.
+            Drawer.BeginAnimation(OpacityProperty, new DoubleAnimation(.35, 1, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            });
+        }
+        offset.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(DrawerItems.Margin.Right, 0,
+            TimeSpan.FromMilliseconds(185))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
             FillBehavior = FillBehavior.Stop
-        };
-        slide.Completed += (_, _) =>
-        {
-            // Switching drawers can replace the transform before this clock stops.
-            if (!ReferenceEquals(Drawer.RenderTransform, offset)) return;
-            Drawer.RenderTransform = Transform.Identity;
-            GlassLayoutChanged?.Invoke();
-            ClipComments();
-        };
-        offset.BeginAnimation(TranslateTransform.XProperty, slide);
+        });
     }
 
     private void ClipComments()
@@ -178,9 +182,6 @@ internal partial class PlayerOverlay : Window
         Rect drawer = Drawer.Visibility != Visibility.Visible || Drawer.ActualHeight <= 0 ? Rect.Empty :
             new Rect(ActualWidth - Drawer.Margin.Right - Drawer.Width, ActualHeight - Drawer.Margin.Bottom - Drawer.ActualHeight,
                 Drawer.Width, Drawer.ActualHeight);
-        // Cover the entire slide with one exclusion. No per-frame clip rebuild.
-        if (!drawer.IsEmpty && Drawer.RenderTransform is TranslateTransform)
-            drawer.Width += Math.Min(DrawerSlide, Drawer.Margin.Right);
         Rect speed = Rect.Empty;
         if (NetworkBadge.Visibility == Visibility.Visible)
         {
