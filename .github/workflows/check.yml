@@ -19,5 +19,6 @@ jobs:
       - name: 检查程序和源码包
         shell: pwsh
         run: |
+          python .\tools\test_libmpv_source.py
           .\tools\Pack-Source.ps1
           python .\tools\Verify-Release.py

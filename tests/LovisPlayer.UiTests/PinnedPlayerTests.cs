@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -37,6 +38,10 @@ internal static class PinnedPlayerTests
                 throw new InvalidOperationException("Changing aspect lost the dragged centre or shrank the pin repeatedly.");
         }
         var smallWork = new PixelRect(-1920, 0, -1280, 480);
+        if (room.Around(moved, work) != new PixelRect(-2200, 220, -1240, 940) ||
+            room.Around(moved, smallWork) != smallWork ||
+            room.Around(new(-910, 990, -810, 1070), work) != new PixelRect(-1760, 480, -800, 1200))
+            throw new InvalidOperationException("Restoring a pin missed its centre or crossed the destination work area.");
         if (room.FitPinned(16d / 9, new(-1350, 368, -1240, 468), smallWork) != new PixelRect(-1920, 120, -1280, 480) ||
             room.FitPinned(16d / 9, new(-26000, -23000, -25040, -22460), null).Left != -26000)
             throw new InvalidOperationException("Pinning moved a window beyond its monitor or exposed a hidden window.");
@@ -222,8 +227,16 @@ internal static class PinnedPlayerTests
                 while (!done())
                 {
                     if (sw.Elapsed.TotalSeconds > 6 || !expectError && ui.ErrorButtons.IsVisible)
+                    {
+                        var video = ((VideoHost)player.Content).Handle;
+                        PixelRect.GetWindowRect(video, out var host);
+                        PixelRect.GetWindowRect(GetWindow(video, 5), out var child);
+                        var engine = (MpvPlayer)typeof(PlayerWindow).GetProperty("Engine", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+                        var width = await engine.GetAsync("osd-dimensions/w").WaitAsync(TimeSpan.FromSeconds(2));
                         throw new TimeoutException($"Pinned video: actual {Bounds()}, wanted {target}, original {original}, " +
-                            $"source {player.State.NativeAspect}, viewport {player.State.Viewport}, pause {player.State.Paused}.");
+                            $"host {host}, renderer {child}, osd-width {width}, source {player.State.NativeAspect}, " +
+                            $"viewport {player.State.Viewport}, pause {player.State.Paused}.");
+                    }
                     await Task.Delay(20);
                 }
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -348,8 +361,19 @@ internal static class PinnedPlayerTests
                 var returned = await NextSize(9d / 16);
                 if (returned.Width != adjusted.Width || returned.Height != adjusted.Height)
                     throw new InvalidOperationException($"Lost small portrait choice: {adjusted} → {returned}.");
-                await NextSize(16d / 9);
+                var last = await NextSize(16d / 9);
                 Console.WriteLine($"  Small pin {adjusted.Width}×{adjusted.Height} → {horizontal.Width}×{horizontal.Height} → {returned.Width}×{returned.Height}.");
+
+                // Move the small pin once more. Unpinning must use its committed
+                // centre, even though WPF is about to raise the minimum size.
+                int left = original.Left + 19, topY = original.Top + 13;
+                int x = left + (original.Width - last.Width) / 2;
+                int y = topY + (original.Height - last.Height) / 2;
+                var relocated = new PixelRect(x, y, x + last.Width, y + last.Height);
+                if (!relocated.Apply(id, redraw: true) || Bounds() != relocated)
+                    throw new InvalidOperationException("Could not move the small pin.");
+                original = new(left, topY, left + original.Width, topY + original.Height);
+                target = original.Fit(16d / 9);
             }
             Click(ui.Unpin);
             await Wait(() => !player.Topmost && Bounds() == original && ui.Bottom.IsVisible);
@@ -381,6 +405,9 @@ internal static class PinnedPlayerTests
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint SendMessage(nint hwnd, int message, nint wParam, ref PixelRect lParam);
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hwnd, int command);
+
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint SendMessage(nint hwnd, int message, nint wParam, nint lParam);
 }

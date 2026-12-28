@@ -41,6 +41,9 @@ internal sealed class SettingsStore
             {
                 var value = JsonSerializer.Deserialize<PlayerSettings>(data, Json) ?? throw new JsonException();
                 Validate(value);
+                // Normalize only persisted preferences. Programmatic playback may use a smaller budget.
+                value.Player.BufferMb = VideoCachePolicy.NormalizeMiB(value.Player.BufferMb);
+                MigrateStreamRules(value.SkipRules);
                 Value = value;
                 _savedContent = SHA256.HashData(data);
             }
@@ -61,13 +64,29 @@ internal sealed class SettingsStore
         }
     }
 
+    private static void MigrateStreamRules(Dictionary<string, SkipRule> rules)
+    {
+        // Old direct links were keyed by "/" + the entire URL. Keep the newer
+        // rule if both keys exist and defer persistence until the next normal save.
+        foreach (string key in rules.Keys.Where(k => k.StartsWith('/')).ToArray())
+        {
+            string address = key[1..];
+            if (!FileLibrary.IsStream(address)) continue;
+            rules.TryAdd(PlayItem.StreamRuleKey(address), rules[key]);
+            rules.Remove(key);
+        }
+    }
+
     private static void Validate(PlayerSettings value)
     {
         if (!Enum.IsDefined(value.Appearance)) value.Appearance = GlassAppearance.Automatic;
         if (!Enum.IsDefined(value.VersionPreference)) value.VersionPreference = MediaVersionPreference.ServerOrder;
+        if (value.VersionChoices is null || value.VersionChoices.Values.Any(choice => choice is null))
+            throw new JsonException();
         // Nullable annotations do not cover elements inside collections.
         if (value.Sources is null || value.History is null || value.SkipRules is null ||
-            value.Player is null || value.Danmaku is null || value.Sources.Any(s => s is null) ||
+            value.Player is null || value.Danmaku is null || value.SubtitleTranslation is null ||
+            value.SpeechRecognition is null || value.Sources.Any(s => s is null) ||
             value.History.Any(h => h is null) || value.SkipRules.Values.Any(r => r is null))
             throw new JsonException();
 

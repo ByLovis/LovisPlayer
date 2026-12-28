@@ -100,7 +100,7 @@ internal sealed partial class PlayerWindow
         {
             if (name == null) return;
             var badge = Card(Row(Txt(label, 12, "#D0D0D0").Space(right: 8), Txt(name, 13, "#FFFFFF", true)),
-                GlassKind.Badge, 6).Space(left: panel.Children.Count == 0 ? 0 : 8);
+                GlassKind.Badge, Corners.Small).Space(left: panel.Children.Count == 0 ? 0 : 8);
             badge.Padding = new(12, 4, 12, 4);
             AutomationProperties.SetName(badge, $"{label} {name}");
             panel.Children.Add(badge);

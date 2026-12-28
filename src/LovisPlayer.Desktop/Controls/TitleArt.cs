@@ -19,7 +19,7 @@ internal sealed class TitleArt : Grid
     {
         HorizontalAlignment = HorizontalAlignment.Left,
         VerticalAlignment = VerticalAlignment.Center,
-        CornerRadius = new(10),
+        CornerRadius = new(Corners.Panel),
         Visibility = Visibility.Collapsed,
         IsHitTestVisible = false
     };
@@ -38,6 +38,7 @@ internal sealed class TitleArt : Grid
         if (heading != null) Children.Add(heading);
         else
         {
+            _plate.CornerRadius = new(Corners.Small);
             _plate.HorizontalAlignment = HorizontalAlignment.Center;
             IsHitTestVisible = false;
         }

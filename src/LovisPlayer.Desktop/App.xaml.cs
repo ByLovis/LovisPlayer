@@ -10,6 +10,11 @@ public partial class App : Application
     {
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        if (e.Args is ["--caption-worker"])
+        {
+            Shutdown(await Task.Run(CaptionWorker.RunAsync));
+            return;
+        }
         if (e.Args is ["--check-install"])
         {
             Shutdown(await InstallationCheck.RunAsync());
@@ -27,6 +32,9 @@ public partial class App : Application
             }
 
             _services = new PlayerServices();
+            DispatcherUnhandledException += (_, args) => LogFault(args.Exception);
+            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+            TaskScheduler.UnobservedTaskException += OnUnobservedTask;
             _shell = new MainWindow(_services);
             MainWindow = _shell;
             ShutdownMode = ShutdownMode.OnMainWindowClose;
@@ -35,11 +43,30 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
+            _services?.Log.Write(DiagnosticEvent.UnhandledError, error: ex);
             string problem = ex is TimeoutException or IOException && _instance == null
                 ? "无法与已打开的播放器通信，请稍后重试。" : ServiceException.Describe(ex);
             MessageBox.Show("启动失败\n" + problem, "LovisPlayer", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    private void OnUnobservedTask(object? sender, UnobservedTaskExceptionEventArgs args) =>
+        _services?.Log.Write(DiagnosticEvent.UnhandledError, error: args.Exception.GetBaseException());
+
+    private void OnUnhandledException(object sender, UnhandledExceptionEventArgs args) =>
+        LogFault(args.ExceptionObject as Exception);
+
+    private void LogFault(Exception? error)
+    {
+        // A terminating process may never reach OnExit. Never mask or handle the original fault.
+        if (_services?.Log is not { Enabled: true } log) return;
+        try
+        {
+            log.Write(DiagnosticEvent.UnhandledError, error: error);
+            log.FlushAsync().Wait(250);
+        }
+        catch (Exception) { }
     }
 
     private void Forward(string[] paths)
@@ -51,6 +78,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        TaskScheduler.UnobservedTaskException -= OnUnobservedTask;
+        AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
         try { _services?.Dispose(); }
         finally { _instance?.Dispose(); }
         base.OnExit(e);

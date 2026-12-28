@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private void Resume(HistoryEntry record)
     {
-        if (record.SourceId == null) { OpenPaths([record.ItemId]); return; }
+        if (record.SourceId == null) { OpenPaths([record.ItemId], rememberStream: true); return; }
         var source = Options.Sources.FirstOrDefault(x => x.Key == record.SourceId);
         if (source == null) { Toast("媒体源已移除，请重新添加。"); return; }
         StartWhenReady(async ct =>

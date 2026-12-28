@@ -216,7 +216,7 @@ public partial class MainWindow
         var grid = new TilePanel(156, 16, 4, 12);
         grid.Children.Add(QuickAction("本地目录", "文件夹与 SMB", Glyph.Folder, () => AddFolder()));
         grid.Children.Add(QuickAction("播放链接", "网络视频与直播", Glyph.Link, OpenUrl));
-        grid.Children.Add(QuickAction("网盘与 NAS", "WebDAV / AList", Glyph.Cloud, () => ChooseSource(true)));
+        grid.Children.Add(QuickAction("网盘与 NAS", "PikPak / WebDAV", Glyph.Cloud, () => ChooseSource(true)));
         grid.Children.Add(QuickAction("播放列表", "M3U · M3U8", Glyph.List, () => AddLocation(SourceKind.Playlist)));
         Page.Children.Add(grid);
     }
@@ -234,8 +234,8 @@ public partial class MainWindow
             stripes.GradientStops.Add(new(color, (double)i / stops.Length));
             stripes.GradientStops.Add(new(color, (double)(i + 1) / stops.Length));
         }
-        graphic.Children.Add(new Border { Background = stripes, CornerRadius = new(8) });
-        var tag = Card(Txt("HDR10", 11, "Text", true), GlassKind.Badge, 4);
+        graphic.Children.Add(new Border { Background = stripes, CornerRadius = new(Corners.Control) });
+        var tag = Card(Txt("HDR10", 11, "Text", true), GlassKind.Badge, Corners.Small);
         tag.Padding = new(6, 2, 6, 2);
         tag.VerticalAlignment = VerticalAlignment.Bottom;
         tag.HorizontalAlignment = HorizontalAlignment.Left;
@@ -268,7 +268,7 @@ public partial class MainWindow
         content.Children.Add(shape.Space(right: 12));
         content.Children.Add(labels);
         content.VerticalAlignment = VerticalAlignment.Center;
-        var body = new LiquidGlass { Kind = GlassKind.Subtle, Radius = 10 };
+        var body = new LiquidGlass { Kind = GlassKind.Subtle, Radius = Corners.Panel };
         body.Children.Add(content.Space(16, 16, 12, 16));
         var button = LinkTo(body, title, action);
         return button;

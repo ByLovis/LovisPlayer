@@ -26,7 +26,8 @@ internal static class TrackPickerTests
             var library = new LibraryHandler();
             library.UseTitleArt();
             var fixture = new Fixture(library, input == null ? [] : await File.ReadAllBytesAsync(input));
-            using var app = new PlayerServices(root.FullName, new HttpClient(fixture));
+            using var app = new PlayerServices(root.FullName, new HttpClient(fixture),
+                translationHttp: new HttpClient(fixture, disposeHandler: false));
             await using var relay = new MediaRelay(app.Http);
             fixture.Video = relay.Register(new WebMedia(new Uri("http://127.0.0.1/movie.mkv")));
             fixture.Captions = relay.Register(new WebMedia(new Uri("http://127.0.0.1/external.srt")), subtitle: true);
@@ -83,6 +84,7 @@ internal static class TrackPickerTests
                 Picker("字幕").SelectedIndex = 4;
                 Check(shell.Page.PlaybackSelection is { VersionId: "original", Streams: { AudioIndex: 2, SubtitleIndex: 9 } },
                     "A manual track did not bind its source.");
+                Check(app.Settings.VersionChoices.Count == 0, "Changing tracks stored an automatic file choice.");
                 Check(Picker("字幕").Text.Contains("外挂") && Picker("音频").Text.Contains("中文"),
                     "The selected language or external marker is missing.");
                 foreach (double width in new[] { 1290d, 852d })
@@ -112,6 +114,15 @@ internal static class TrackPickerTests
                 Picker("版本").SelectedIndex = 1;
                 shell.UpdateLayout();
                 CheckVersionChoice(Picker("版本"), "4K", "25", "Dolby Vision", "DV");
+                var restored = new SettingsStore(root.FullName).Value;
+                var movie = fixture.Movie;
+                var detail = new DetailPlayback(movie, (_, _, _, _) => { });
+                var reopened = new DetailPickers(new MainWindow.PageContent(), detail, restored, () => { }, server,
+                    () => throw new InvalidOperationException("Restoring a choice wrote it back."));
+                reopened.SetTarget(movie, null, default);
+                Check(Named<ComboBox>(reopened, "播放版本")?.SelectedIndex == 1 &&
+                    detail.SourceFor(movie)?.Id == "alternate" && detail.Selection == new DetailSelection(movie.Id, null, false, default),
+                    "A fresh detail page did not restore the saved version as an unpinned default.");
                 Check(Picker("音频").SelectedIndex == 0 && Picker("音频").Items.Count == 2 &&
                     Picker("字幕").SelectedIndex == 0 && Picker("字幕").Items.Count == 2,
                     "The alternate version inherited unrelated tracks.");
@@ -163,7 +174,8 @@ internal static class TrackPickerTests
             }).ToArray()
         };
         var playback = new DetailPlayback(item, (_, _, _, _) => { });
-        var row = new DetailPickers(new MainWindow.PageContent(), playback, new PlayerSettings(), () => { }) { Width = 412 };
+        var row = new DetailPickers(new MainWindow.PageContent(), playback, new PlayerSettings(), () => { },
+            new LibrarySource(), () => { }) { Width = 412 };
         row.SetTarget(item, null, CancellationToken.None);
         shell.Page.Children.Add(row);
         try
@@ -233,6 +245,7 @@ internal static class TrackPickerTests
 
     private static async Task CheckSeriesAsync(MainWindow shell, Fixture fixture, PlayerServices app, bool play)
     {
+        app.Settings.SubtitleTranslation = new() { Endpoint = "https://translation.invalid/v1", ApiKey = "fixture-key" };
         Click(shell.BackButton);
         Button[] Galleries() => Program.Descendants<Button>(shell.Page)
             .Where(b => AutomationProperties.GetName(b) == "查看全部").ToArray();
@@ -245,9 +258,31 @@ internal static class TrackPickerTests
             Named<ComboBox>(shell.Page, "播放音频") is { IsLoaded: true }, "The series did not fetch the play target's streams.");
         var audio = Named<ComboBox>(shell.Page, "播放音频")!;
         var sub = Named<ComboBox>(shell.Page, "播放字幕")!;
+        Check(sub.Items.Count == 8 && sub.Items[5].ToString()!.StartsWith("AI 翻译") && fixture.Translations == 0,
+            "Missing opt-in choices or selection translated during browsing.");
+        sub.SelectedIndex = 5;
+        Check(shell.Page.PlaybackSelection is
+        {
+            TargetId: "Episode-1", VersionId: "episode",
+            Streams: { TranslateSubtitle: true, SubtitleIndex: 3 }
+        }, "AI choice lost its source stream.");
+        await Program.CaptureAsync(shell, "track-picker-translation");
+        if (play)
+        {
+            await CheckTranslationPlaybackAsync(shell, fixture, 3);
+            await UntilAsync(() => Named<ComboBox>(shell.Page, "播放字幕") is { IsLoaded: true } && !shell.Busy.IsVisible,
+                "Series did not return from translated playback.");
+            sub = Named<ComboBox>(shell.Page, "播放字幕")!;
+            sub.SelectedIndex = 7;
+            await CheckTranslationPlaybackAsync(shell, fixture, 9);
+            await UntilAsync(() => Named<ComboBox>(shell.Page, "播放字幕") is { IsLoaded: true } && !shell.Busy.IsVisible,
+                "Series did not return from translated external track.");
+            sub = Named<ComboBox>(shell.Page, "播放字幕")!;
+            audio = Named<ComboBox>(shell.Page, "播放音频")!;
+        }
         audio.SelectedIndex = 3;
         sub.SelectedIndex = 1;
-        Check(shell.Page.PlaybackSelection is { TargetId: "Episode-1", VersionId: "episode", Streams: { AudioIndex: 7, SubtitleIndex: -1 } }
+        Check(shell.Page.PlaybackSelection is { TargetId: "Episode-1", VersionId: "episode", Streams: { AudioIndex: 7, SubtitleIndex: -1, TranslateSubtitle: false } }
             && audio.Text.Contains("外挂") && sub.Text == "关闭", "The series lost its scoped audio or off setting.");
         await Program.CaptureAsync(shell, "track-picker-episode");
         if (!play) return;
@@ -281,6 +316,52 @@ internal static class TrackPickerTests
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(15));
         }
         Console.WriteLine("PASS  Series target, authenticated external audio, subtitle off and next episode isolation.");
+    }
+
+    private static async Task CheckTranslationPlaybackAsync(MainWindow shell, Fixture fixture, int index)
+    {
+        fixture.Reports.Clear();
+        int calls = fixture.Translations;
+        Click(Named<Button>(shell.Page, "播放 S01E01")!);
+        await UntilAsync(() => Application.Current.Windows.OfType<PlayerWindow>().Any(), "Translated episode did not open.");
+        var player = Application.Current.Windows.OfType<PlayerWindow>().Single();
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        player.Closed += (_, _) => closed.TrySetResult();
+        try
+        {
+            await UntilAsync(() => player.State.Tracks.Any(t => t.Translated && t.Selected) &&
+                player.State.Tracks.Any(t => t.Secondary && t.External == (index == 9)), "Preselected AI translation was not applied.");
+            var ui = player.OwnedWindows.OfType<PlayerOverlay>().Single();
+            Click(ui.Toggle);
+            await UntilAsync(() => player.State.Paused && fixture.Reports.Any(r => r.SubtitleIndex == index),
+                "Emby did not receive the original subtitle index.");
+            Check(fixture.Request.SubtitleIndex == index && fixture.Translations == calls + 1, "Wrong source or duplicate model call.");
+            long load = player.State.LoadId;
+            Click(ui.Next);
+            await UntilAsync(() => player.State.LoadId != load && player.State.Started &&
+                player.State.Tracks.Any(t => t.Type == "sub" && t.External), "Next episode unavailable.");
+            Check(!player.State.Tracks.Any(t => t.Translated) && fixture.Translations == calls + 1, "Translation leaked to next episode.");
+            if (index == 9)
+            {
+                // No request on autoplay. Explicitly select the same text track for the new episode.
+                Click(ui.Subtitle);
+                var external = player.State.Tracks.Single(t => t.Type == "sub" && t.External);
+                Click(Named<Button>(ui.DrawerItems, external.Label)!);
+                await UntilAsync(() => player.State.Tracks.Any(t => t.Type == "sub" && t.External && t.Selected),
+                    "Unable to select the next source track.");
+                Click(ui.Subtitle);
+                Named<CheckBox>(ui.DrawerItems, "在线字幕翻译")!.IsChecked = true;
+                await UntilAsync(() => player.State.Tracks.Any(t => t.Translated && t.Selected),
+                    "Next episode did not reuse the series vocabulary.");
+                Check(fixture.Translations == calls + 2 && fixture.ReusedVocabulary, "Missing series vocabulary.");
+            }
+        }
+        finally
+        {
+            if (!closed.Task.IsCompleted) player.Close();
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        Console.WriteLine($"PASS  Emby translation · stream {index}, context, reporting and next episode isolation.");
     }
 
     private static async Task CheckEngineAsync(string input)
@@ -365,6 +446,8 @@ internal static class TrackPickerTests
         internal string Captions { get; set; } = "";
         internal string Audio { get; set; } = "";
         internal StreamSelection Request { get; private set; }
+        internal int Translations;
+        internal bool ReusedVocabulary;
         internal ConcurrentQueue<StreamSelection> Reports { get; } = new();
         internal MediaItem Movie => new()
         {
@@ -389,7 +472,8 @@ internal static class TrackPickerTests
                         new() { Type = "Video", Index = 0, Codec = "h264", Width = 1920, BitDepth = 8, VideoRange = "SDR" },
                         new() { Type = "Audio", Index = 1, Language = "eng", Codec = "aac", ChannelLayout = "stereo" },
                         new() { Type = "Audio", Index = 2, Language = "zho", Codec = "aac", ChannelLayout = "stereo" },
-                        new() { Type = "Subtitle", Index = 3, Language = "eng", Codec = "subrip" },
+                        new() { Type = "Subtitle", Index = 3, Language = "eng", Codec = "subrip",
+                            DeliveryMethod = "External", DeliveryUrl = Captions },
                         new() { Type = "Subtitle", Index = 4, Language = "zho", Codec = "subrip" },
                         new() { Type = "Subtitle", Index = 9, Language = "zh-Hans", Codec = "srt", IsExternal = true,
                             DisplayTitle = "简体中文", DeliveryUrl = Captions }
@@ -448,6 +532,22 @@ internal static class TrackPickerTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             string path = request.RequestUri!.AbsolutePath;
+            if (request.RequestUri.Host == "translation.invalid")
+            {
+                Check(request.Headers.Authorization?.Parameter == "fixture-key" && !request.Headers.Contains("X-Emby-Token"),
+                    "Emby authorization leaked to the model.");
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                using var prompt = JsonDocument.Parse(body.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+                string context = prompt.RootElement.GetProperty("background").GetString()!;
+                Check(context.Contains("星环观测站") && (context.Contains("S01E01") || context.Contains("S01E02")) && !context.Contains("127.0.0.1"),
+                    "Missing episode background or leaked playback address.");
+                if (context.Contains("S01E02"))
+                    ReusedVocabulary = prompt.RootElement.GetProperty("glossary").GetProperty("Robin").GetString() == "罗宾" &&
+                        prompt.RootElement.GetProperty("previous").GetArrayLength() == 0;
+                Interlocked.Increment(ref Translations);
+                const string content = """{"translations":[{"id":1,"text":"你好，罗宾。"}],"terms":[{"source":"Robin","target":"罗宾"}]}""";
+                return new() { Content = JsonContent.Create(new { choices = new[] { new { message = new { content } } } }) };
+            }
             if (path == "/emby/Users/fixture/Items/Movie-1") return new() { Content = JsonContent.Create(Movie) };
             if (path == "/emby/Shows/Series-1/Episodes")
                 return new() { Content = JsonContent.Create(new ItemPage { Items = [Episode(1, true), Episode(2, true)] }) };
@@ -472,7 +572,7 @@ internal static class TrackPickerTests
             }
             if (path is not ("/movie.mkv" or "/external.srt" or "/external.wav")) return await base.SendAsync(request, ct);
             var bytes = path == "/movie.mkv" ? video : path == "/external.wav" ? Silence() :
-                Encoding.UTF8.GetBytes("1\n00:00:00,010 --> 00:00:05,980\n字幕测试\n\n");
+                Encoding.UTF8.GetBytes("1\n00:00:00,010 --> 00:00:05,980\nHello, Robin.\n\n");
             var range = request.Headers.Range?.Ranges.FirstOrDefault();
             int start = (int)(range?.From ?? 0), end = (int)Math.Min(range?.To ?? bytes.Length - 1, bytes.Length - 1);
             if (start > end) return new(HttpStatusCode.RequestedRangeNotSatisfiable);

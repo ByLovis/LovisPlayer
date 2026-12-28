@@ -14,6 +14,7 @@ public sealed record PlaybackTrack(
     public string Profile { get; init; } = "";
     public int? DolbyVisionProfile { get; init; }
     public bool AlbumArt { get; init; }
+    public bool Translated { get; init; }
 
     public string Label
     {
@@ -124,5 +125,10 @@ public sealed record PlaybackSnapshot
     public IReadOnlyList<PlaybackTrack> Tracks { get; init; } = [];
     public IReadOnlyList<PlaybackChapter> Chapters { get; init; } = [];
     public IReadOnlyList<PlaybackEdition> Editions { get; init; } = [];
+    // Multiple chapter lists can refer to exactly the same MKV packets.
+    // Only share them when the active demuxer is the original container.
+    internal bool LinearMatroska { get; init; }
+    public int? TimelineEdition => Editions.Count > 1 ? Editions.FirstOrDefault(e => e.Selected)?.Id : null;
+    public bool CanReadTimeline => Editions.Count <= 1 || LinearMatroska && TimelineEdition >= 0;
     public PlaybackDiagnostics Diagnostics { get; init; } = new();
 }

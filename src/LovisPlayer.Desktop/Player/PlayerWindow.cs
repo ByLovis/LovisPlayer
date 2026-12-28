@@ -53,7 +53,7 @@ internal sealed partial class PlayerWindow : Window
     private PlaybackOptions Settings => _app.Settings.Player;
     private DanmakuOptions Comments => _app.Settings.Danmaku;
     internal bool VideoGlassCooling => _videoGlass?.Cooling == true;
-    internal PlaybackSnapshot State => _mpv?.Snapshot ?? new();
+    internal PlaybackSnapshot State => _mpv?.Snapshot is { } state ? _session?.WithDiskCache(state) ?? state : new();
     private PlayItem Entry => _items[_index];
     private double Now => _clock.Elapsed.TotalSeconds;
     private MpvPlayer Engine => _mpv ?? throw new OperationCanceledException();
@@ -80,12 +80,13 @@ internal sealed partial class PlayerWindow : Window
         MinHeight = 214;
         _bounds = new(this);
         Content = _host;
-        WindowChrome.SetWindowChrome(this, new() { CaptionHeight = 0, CornerRadius = new(0), ResizeBorderThickness = new(ResizeGrip), GlassFrameThickness = new(0), UseAeroCaptionButtons = false });
+        WindowChrome.SetWindowChrome(this, new() { CaptionHeight = 0, CornerRadius = Corners.ChromeRadius, ResizeBorderThickness = new(ResizeGrip), GlassFrameThickness = new(0), UseAeroCaptionButtons = false });
         Loaded += OnLoaded;
         Closing += OnClosing;
         StateChanged += (_, _) => Reposition();
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(Reposition);
         _ui.SizeChanged += (_, _) => { _ui.Adapt(); PositionPreview(); };
+        _ui.LayerRoot.SizeChanged += (_, _) => FitOverlayCorners();
         _ui.Drawer.IsVisibleChanged += (_, _) => _ui.Adapt();
         _ui.Bottom.IsVisibleChanged += (_, _) => RefreshNetworkBadge();
         _ui.Closing += (_, e) =>
@@ -110,7 +111,6 @@ internal sealed partial class PlayerWindow : Window
         // Raising SourceInitialized can reenter Loaded through WindowChrome.
         _hwnd = new WindowInteropHelper(this).Handle;
         _bounds.Attach(_hwnd);
-        WindowBounds.SquareVideoCorners(_hwnd);
         base.OnSourceInitialized(e);
         HwndSource.FromHwnd(_hwnd)?.AddHook(WindowMessage);
     }
@@ -125,7 +125,7 @@ internal sealed partial class PlayerWindow : Window
         _ui.ShowActivated = ShowActivated;
         _ui.Show();
         _overlayHwnd = new WindowInteropHelper(_ui).Handle;
-        WindowBounds.SquareVideoCorners(_overlayHwnd);
+        WindowBounds.SuppressSystemFrame(_overlayHwnd);
         HwndSource.FromHwnd(_overlayHwnd)?.AddHook(OverlayMessage);
         if (_host.Handle == 0)
         {
@@ -200,9 +200,27 @@ internal sealed partial class PlayerWindow : Window
         if (!_closing) _displayTimer.Start();
     }
 
+    private void FitOverlayCorners()
+    {
+        // The transparent HUD has its own HWND. Leave the native video
+        // swapchain rectangular and clip only the matching overlay surface.
+        var root = _ui.LayerRoot;
+        if (_fullscreen || WindowState == WindowState.Maximized)
+        {
+            root.Clip = null;
+            return;
+        }
+        var rect = new Rect(root.RenderSize);
+        if (root.Clip is RectangleGeometry previous && previous.Rect == rect) return;
+        var clip = new RectangleGeometry(rect, Corners.Window, Corners.Window);
+        clip.Freeze();
+        root.Clip = clip;
+    }
+
     private void Reposition()
     {
         if (_closing || _overlayHwnd == 0 || WindowState == WindowState.Minimized) return;
+        FitOverlayCorners();
         bool restore = WindowState == WindowState.Maximized || _fullscreen;
         _ui.Maximize.Content = restore ? "\uE923" : "\uE922";
         _ui.Full.Content = _fullscreen ? Glyph.Restore : Glyph.Full;
@@ -235,6 +253,7 @@ internal sealed partial class PlayerWindow : Window
         _videoGlass?.Sync(null);
         SamplePosition();
         if (_preload != null && !_preload.Matches(_items[index])) EndPreload();
+        CancelTranslation();
         _itemLife?.Cancel();
         _itemLife?.Dispose();
         _itemLife = new CancellationTokenSource();
@@ -254,6 +273,7 @@ internal sealed partial class PlayerWindow : Window
         _chapters = ChapterTimeline.Empty;
         _ui.Skip.Visibility = Visibility.Collapsed;
         _ui.Message.Visibility = Visibility.Collapsed;
+        ResetSpeech();
         ResetComments();
         _ui.Timeline.Value = 0;
         ResetTelemetry();
@@ -321,6 +341,8 @@ internal sealed partial class PlayerWindow : Window
             await ReleaseItemAsync(_completed);
             ct.ThrowIfCancellationRequested();
             _completed = false;
+            long opening = Environment.TickCount64;
+            _app.Log.Write(DiagnosticEvent.PlaybackOpening);
             var (session, start) = await OpenEntryAsync(entry, ct);
             ct.ThrowIfCancellationRequested();
             _loadId = State.LoadId;
@@ -332,6 +354,8 @@ internal sealed partial class PlayerWindow : Window
                 return;
             }
             _pendingEnd = null;
+            _app.Log.Write(DiagnosticEvent.PlaybackStarted, _loadId, position: start, duration: State.Duration,
+                elapsedMs: Environment.TickCount64 - opening);
             _ui.Status.Visibility = Visibility.Collapsed;
             _audioDelay = _subtitleDelay = 0;
             await Engine.SetAsync("audio-delay", "0");
@@ -355,7 +379,7 @@ internal sealed partial class PlayerWindow : Window
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             var code = _session?.LastHttpError;
-            FailCurrent(code != null ? $"服务器未能提供视频流 (HTTP {code})。请检查账号权限或链接是否过期。" : Failure(ex));
+            FailCurrent(code != null ? $"服务器未能提供视频流 (HTTP {code})。请检查账号权限或链接是否过期。" : Failure(ex), ex);
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         finally { _transition.Release(); }
@@ -468,6 +492,12 @@ internal sealed partial class PlayerWindow : Window
             }
             catch (Exception ex) { if (!ct.IsCancellationRequested) Message("有外挂字幕无法读取  " + Failure(ex)); }
         }
+        if (!ct.IsCancellationRequested && !chosen && !_subChosen && session.Item.Streams.TranslateSubtitle &&
+            session.Subtitles.Any(s => s.Index == requested))
+        {
+            _subChosen = true;
+            Message("未能载入所选原字幕，未开始翻译。");
+        }
     }
 
     private async Task<int?> FindExternalAsync(string address, string type, CancellationToken ct)
@@ -559,8 +589,10 @@ internal sealed partial class PlayerWindow : Window
         else Finish();
     }
 
-    private void FailCurrent(string reason)
+    private void FailCurrent(string reason, Exception? error = null)
     {
+        _app.Log.Write(DiagnosticEvent.PlaybackError, State.LoadId, position: State.Position,
+            status: _session?.LastHttpError, code: (error as MpvException)?.ErrorCode, error: error);
         _videoGlass?.Sync(null);
         if (_pinned) SetPinned(false, remember: false);
         _loading = false;
@@ -570,6 +602,7 @@ internal sealed partial class PlayerWindow : Window
         _ui.Timeline.IsEnabled = false;
         _ui.Timeline.CancelGesture();
         ResetTelemetry();
+        ResetSpeech();
         EndPreload();
         _itemLife?.Cancel();
         _ui.Danmaku.Clear();
@@ -614,6 +647,9 @@ internal sealed partial class PlayerWindow : Window
     private async Task ReleaseItemAsync(bool finished)
     {
         if (_session is not { } previous) return;
+        _app.Log.Write(DiagnosticEvent.PlaybackStopped, State.LoadId, position: State.Position, duration: State.Duration);
+        _decodedTracks.Clear();
+        _lastSubtitle = default;
         _session = null;
         // Queue the native stop before a profile write, network request or relay shutdown.
         var stop = _mpv?.StopAsync() ?? Task.CompletedTask;
@@ -754,9 +790,11 @@ internal sealed partial class PlayerWindow : Window
             if (_networkRate != null) UpdateNetworkSpeed(_session, default);
             return;
         }
+        _session.UpdateDiskClock(_mpv.Snapshot);
         var state = State;
         _videoGlass?.Sync(state.LoadId == _loadId ? state : null, WindowState != WindowState.Minimized);
         if (!state.Loaded || state.LoadId != _loadId) return;
+        if (_speechSession != null) SyncSpeech(state);
         if (_pinned) FitPinnedVideo(state);
         if (_networkRate != null) UpdateNetworkSpeed(_session, state.Cache);
         if (_dragging && Now >= _holdAt) HoldForScrub(state);
@@ -781,14 +819,19 @@ internal sealed partial class PlayerWindow : Window
         _lastChapters = state.Chapters;
         // Selecting an edition reloads the title within the same mpv load. A rejected
         // selection or clicking the current title must leave viewing decisions intact.
-        int? edition = state.Editions.Count > 1 ? state.Editions.FirstOrDefault(e => e.Selected)?.Id : null;
+        int? edition = state.TimelineEdition;
         if (_editionId != edition)
         {
+            CancelTranslation();
             _editionId = edition;
             _skips = null;
             _cue = null;
             _pendingSeek = null;
         }
+        RefreshSpeechAvailability(state);
+        UpdateSubtitleTracks(state);
+        if (_pendingSeek == null && !_dragging)
+            _session.PrepareTracks(state, state.CanReadTimeline ? TranslationSource(state) : null);
         _updating = true;
         if (Math.Abs(_duration - state.Duration) > .25 || _skips == null || chaptersChanged)
         {

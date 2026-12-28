@@ -9,7 +9,7 @@ using LovisPlayer.Playback;
 
 namespace LovisPlayer.Tests;
 
-internal static class EngineTests
+internal static partial class EngineTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(8);
 
@@ -21,6 +21,7 @@ internal static class EngineTests
         using var sample = new TestMedia();
         await VerifyCommandsAsync(sample);
         await VerifyMediaRelayAsync(sample);
+        await PikPakTests.RunAsync(sample.RangeSample());
         await VerifyCancellationAsync(sample);
         await VerifyLifetimeAsync(sample);
         Console.WriteLine("PASS  libmpv · local media, tracks, subtitles, seek, EOF, HTTP Range, canceled load and teardown");
@@ -57,6 +58,7 @@ internal static class EngineTests
             Speed = double.NaN,
             Volume = 200,
             BufferMb = -1,
+            DiskCache = false,
             PeakNits = 50000,
             SubtitlePosition = -2,
             SecondarySubtitlePosition = 150

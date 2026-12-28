@@ -19,7 +19,7 @@ $null = [IO.Directory]::CreateDirectory($dest)
 $zip = Join-Path $dest "$name.zip"
 $files = [Collections.Generic.List[string]]::new()
 foreach ($entry in @('.editorconfig', '.gitattributes', '.gitignore', 'Directory.Build.props', 'global.json', 'LovisPlayer.slnx',
-    'LICENSE', 'PRIVACY.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'installer\LovisPlayer.iss',
+    'LICENSE', 'PRIVACY.md', 'TERMS.md', 'SECURITY.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'installer\LovisPlayer.iss',
     '.github\ISSUE_TEMPLATE\bug.yml', '.github\ISSUE_TEMPLATE\feature.yml',
     '.github\pull_request_template.md', '.github\workflows\check.yml',
     'NuGet.Config', 'README.md', 'THIRD-PARTY-NOTICES.md', 'docs\images\home.png', 'docs\images\show.png',
@@ -35,7 +35,9 @@ foreach ($entry in @('.editorconfig', '.gitattributes', '.gitignore', 'Directory
     'docs\images\drawer-1290.png', 'docs\images\network-emby.png', 'docs\images\network-corners.png',
     'docs\images\pointer.png', 'docs\images\episode-active.png', 'docs\images\episode-scroll.png',
     'docs\images\playback-options.png', 'docs\images\low-bitrate.png', 'docs\images\subtitle-drawer.png',
+    'docs\images\ai-subtitles.png', 'docs\images\ai-translation-settings.png', 'docs\images\ai-translation-player.png', 'docs\images\pikpak-folder.png',
     'tests\LovisPlayer.UiTests\Fixtures\Observatory.png',
+    'src\LovisPlayer.Desktop\Assets\ggml-silero-v6.2.0.bin',
     'src\LovisPlayer.Desktop\Assets\Horizon.png', 'src\LovisPlayer.Desktop\Assets\HDR10.mp4',
     'src\LovisPlayer.Desktop\Assets\LovisPlayer.ico', 'src\LovisPlayer.Desktop\Optics\Lens.ps')) {
     $files.Add($entry)

@@ -6,7 +6,6 @@ internal sealed partial class PlayerWindow
 {
     private bool _pinned;
     private bool _returnToMaximized, _returnToFullscreen;
-    private PixelRect _beforePin;
 
     private void WirePin()
     {
@@ -35,8 +34,7 @@ internal sealed partial class PlayerWindow
             _ui.SetPinned(true);
             if (_fullscreen) _bounds.ToggleFullScreen();
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
-            PixelRect.GetWindowRect(_hwnd, out _beforePin);
-            _bounds.SetPinned(_beforePin);
+            _bounds.SetPinned(true);
             Topmost = true;
             FitPinnedVideo(State);
         }
@@ -44,8 +42,7 @@ internal sealed partial class PlayerWindow
         {
             Topmost = false;
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
-            _bounds.SetPinned(null);
-            if (_beforePin.Width > 0) _bounds.RestoreWindow(_beforePin);
+            _bounds.SetPinned(false);
             if (_returnToMaximized) WindowState = WindowState.Maximized;
             if (_returnToFullscreen) _bounds.ToggleFullScreen();
             _ui.SetPinned(false);

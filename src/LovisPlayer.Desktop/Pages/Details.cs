@@ -224,7 +224,7 @@ public partial class MainWindow
         var layout = new Grid { VerticalAlignment = VerticalAlignment.Center, RenderTransform = RailSlide };
         layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new());
-        var artwork = new Grid { Background = ColorOf("Lift") }.Rounded(10);
+        var artwork = new Grid { Background = ColorOf("Lift") }.Rounded(Corners.Panel);
         artwork.Children.Add(Icon(item.IsSeries ? Glyph.Series : Glyph.Movie, 32, "Muted"));
         var poster = Poster.Cover();
         RenderOptions.SetBitmapScalingMode(poster, BitmapScalingMode.HighQuality);
@@ -317,7 +317,7 @@ public partial class MainWindow
             text.Children.Add(plot.Space(top: 8));
         }
 
-        var pickers = new DetailPickers(Page, playback, Options, ClaimVisiblePage);
+        var pickers = new DetailPickers(Page, playback, Options, ClaimVisiblePage, client.Server, _app.Save);
         // The season and the target episode arrive after the title. Reserve
         // the one-row controls so neither response moves the favourite button.
         FrameworkElement controls = item.IsSeries ? new Border { Height = 54, Child = pickers } : pickers;

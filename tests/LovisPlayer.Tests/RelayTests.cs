@@ -24,6 +24,7 @@ public static partial class RelayTests
         using var viewer = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
         { Timeout = Deadline };
         await RangeAsync(viewer);
+        await DiskSeekAsync(viewer);
         await PreloadAsync(viewer);
         await ManifestsAsync(viewer);
         await CancelAsync(viewer);

@@ -4,30 +4,57 @@ internal sealed class PlayerServices : IDisposable
 {
     private string? _lastSaveWarning;
     public SettingsStore Store { get; }
+    public DiagnosticLog Log { get; }
     public PlayerSettings Settings => Store.Value;
     public HttpClient Http { get; }
     public HttpClient CommentsHttp { get; }
     private HttpClient? _updatesHttp;
     public HttpClient UpdatesHttp => _updatesHttp ??= Endpoints.Client(TimeSpan.FromSeconds(10));
+    private readonly HttpClient _translationHttp;
+    public SubtitleTranslator Translator { get; }
+    public SubtitleModelCatalog SubtitleModels { get; }
+    public SubtitleCache SubtitleCache { get; }
     public FileLibrary Files { get; }
+    internal Func<MediaRelay> CreateRelay { get; init; } = () => new MediaRelay();
     public ArtCache Art { get; }
+    public PikPakArtwork PikPakArt { get; }
     public event Action<string>? Notification;
     public EmbyClient? Emby { get; private set; }
 
-    public PlayerServices(string? directory = null, HttpClient? http = null, HttpClient? commentsHttp = null, HttpClient? updatesHttp = null)
+    public PlayerServices(string? directory = null, HttpClient? http = null, HttpClient? commentsHttp = null,
+        HttpClient? updatesHttp = null, HttpClient? translationHttp = null)
     {
         Http = http ?? Endpoints.Client();
         _updatesHttp = updatesHttp;
         // A separate connection pool prevents the comment service from inheriting media credentials.
         CommentsHttp = commentsHttp ?? Endpoints.Client(TimeSpan.FromSeconds(45));
+        _translationHttp = translationHttp ?? Endpoints.Client(TimeSpan.FromMinutes(2));
         Store = new(directory);
-        Files = new(Http);
+        Log = new(Store.DirectoryPath, Settings.DiagnosticLoggingEnabled);
+        Log.Write(DiagnosticEvent.AppStarted);
+        if (Store.LoadWarning != null) Log.Write(DiagnosticEvent.SettingsError);
+        Translator = new(_translationHttp, Log);
+        SubtitleModels = new(_translationHttp);
+        SubtitleCache = new(Path.Combine(Store.DirectoryPath, "translations"));
+        Files = new(Http, SaveCredentialsAsync);
         Art = new(Path.Combine(Store.DirectoryPath, "art"));
+        PikPakArt = new(Files, Art, http);
         if (Settings.ActiveSource is { Kind: SourceKind.Emby } server)
             Emby = ClientFor(server);
     }
 
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<LibrarySource, EmbyClient> _clients = new();
+
+    private Task SaveCredentialsAsync(LibrarySource source)
+    {
+        // Token rotation can originate from a background artwork or range request. Serialize the
+        // profile on the UI thread and ignore callbacks from replaced or disconnected accounts.
+        void Persist() { if (Settings.Sources.Contains(source)) Save(); }
+        if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())
+            return dispatcher.InvokeAsync(Persist).Task;
+        Persist();
+        return Task.CompletedTask;
+    }
 
     public EmbyClient ClientFor(LibrarySource source) =>
         _clients.GetValue(source, s => new(Http, s, Settings.DeviceId, verifySavedSession: true));
@@ -77,14 +104,21 @@ internal sealed class PlayerServices : IDisposable
 
         // Playback ticks and window shutdown can both request a save. Repeat a warning only after recovery.
         if (Interlocked.Exchange(ref _lastSaveWarning, warning) != warning && warning != null)
+        {
+            Log.Write(DiagnosticEvent.SettingsError);
             Notification?.Invoke(warning);
+        }
     }
 
     public void Dispose()
     {
+        Art.Dispose();
+        PikPakArt.Dispose();
         Http.Dispose();
         CommentsHttp.Dispose();
         _updatesHttp?.Dispose();
-        Art.Dispose();
+        _translationHttp.Dispose();
+        Log.Write(DiagnosticEvent.AppExit);
+        Log.Dispose();
     }
 }

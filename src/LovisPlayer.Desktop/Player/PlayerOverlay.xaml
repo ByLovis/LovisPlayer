@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:LovisPlayer.Desktop.Controls"
         Style="{StaticResource {x:Type Window}}" AllowsTransparency="True" ShowInTaskbar="False"
-        WindowStyle="None" ResizeMode="NoResize" Background="#01000000" Title="LovisPlayer"
+        WindowStyle="None" ResizeMode="NoResize" Background="Transparent" Title="LovisPlayer"
         UseLayoutRounding="True" TextOptions.TextRenderingMode="Grayscale" AllowDrop="True">
   <Window.Resources>
     <Style x:Key="Tool" TargetType="Button" BasedOn="{StaticResource Symbol}">
@@ -14,7 +14,7 @@
       <Setter Property="Margin" Value="0"/>
     </Style>
   </Window.Resources>
-  <Grid x:Name="LayerRoot">
+  <Grid x:Name="LayerRoot" Background="#01000000">
     <controls:DanmakuLayer x:Name="Danmaku" IsHitTestVisible="False"/>
     <Border x:Name="Surface" Background="Transparent" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}"/>
     <Grid x:Name="HudChrome">
@@ -27,10 +27,10 @@
           </LinearGradientBrush>
         </Grid.Background>
         <DockPanel x:Name="TitleArea" Margin="24,16,24,0" VerticalAlignment="Top" Background="Transparent">
-          <controls:LiquidGlass x:Name="BackGlass" Kind="Transport" Radius="12" Height="40" Width="40" VerticalAlignment="Center">
+          <controls:LiquidGlass x:Name="BackGlass" Kind="Transport" Radius="{x:Static controls:Corners.Control}" Height="40" Width="40" VerticalAlignment="Center">
             <Button x:Name="GoBack" FontSize="16" Style="{StaticResource Tool}" Margin="0" Content="&#xE72B;" ToolTip="返回媒体库  Esc" AutomationProperties.Name="返回媒体库"/>
           </controls:LiquidGlass>
-          <controls:LiquidGlass x:Name="WindowActions" Kind="Transport" Radius="12" Height="40" DockPanel.Dock="Right" VerticalAlignment="Center">
+          <controls:LiquidGlass x:Name="WindowActions" Kind="Transport" Radius="{x:Static controls:Corners.Panel}" Height="40" DockPanel.Dock="Right" VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal" Margin="4,0">
               <Button x:Name="Stats" Style="{StaticResource Tool}" Content="&#xE946;" ToolTip="播放信息  I" AutomationProperties.Name="播放信息"/>
               <Button x:Name="Pin" Style="{StaticResource Tool}" Content="&#xE718;" ToolTip="置顶并隐藏控件" AutomationProperties.Name="窗口置顶"/>
@@ -48,7 +48,7 @@
                  IsHitTestVisible="False" Margin="24,68,24,0" StretchDirection="DownOnly">
           <StackPanel x:Name="FormatBadges" Orientation="Horizontal" Visibility="Collapsed"/>
         </Viewbox>
-        <controls:LiquidGlass x:Name="Status" Radius="12" Kind="Transport" MaxWidth="496"
+        <controls:LiquidGlass x:Name="Status" Radius="{x:Static controls:Corners.Panel}" Kind="Transport" MaxWidth="496"
                               VerticalAlignment="Center" HorizontalAlignment="Center">
           <StackPanel x:Name="StatusBody" Margin="24,16">
             <controls:ProgressRing x:Name="Spinner" Width="28" Height="28" Margin="0,0,0,12" AutomationProperties.Name="加载进度"/>
@@ -61,7 +61,7 @@
             </StackPanel>
           </StackPanel>
         </controls:LiquidGlass>
-        <controls:LiquidGlass x:Name="Message" Kind="Transport" Radius="10" VerticalAlignment="Top" HorizontalAlignment="Left"
+        <controls:LiquidGlass x:Name="Message" Kind="Transport" Radius="{x:Static controls:Corners.Panel}" VerticalAlignment="Top" HorizontalAlignment="Left"
                               Margin="24,68,24,0" MaxWidth="560" Visibility="Collapsed" IsHitTestVisible="False">
           <TextBlock x:Name="MessageLabel" Margin="16,8" TextWrapping="Wrap" Foreground="White" TextTrimming="CharacterEllipsis"/>
         </controls:LiquidGlass>
@@ -84,7 +84,7 @@
         <Grid x:Name="Bar">
           <Grid.RowDefinitions><RowDefinition Height="0"/><RowDefinition Height="32"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Canvas x:Name="SeekTip" Visibility="Collapsed" IsHitTestVisible="False">
-            <controls:GlassBorder x:Name="HoverBox" Kind="Drawer" Canvas.Bottom="16" CornerRadius="10" Padding="12,8">
+            <controls:GlassBorder x:Name="HoverBox" Kind="Drawer" Canvas.Bottom="16" CornerRadius="{x:Static controls:Corners.PanelRadius}" Padding="12,8">
               <Border.RenderTransform><TranslateTransform x:Name="PreviewShift"/></Border.RenderTransform>
               <StackPanel>
                 <Image x:Name="HoverImage" Visibility="Collapsed" Margin="0,0,0,8" Width="184" Height="104"
@@ -109,7 +109,7 @@
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <controls:LiquidGlass x:Name="PlaybackGroup" Kind="Transport" Radius="12">
+            <controls:LiquidGlass x:Name="PlaybackGroup" Kind="Transport" Radius="{x:Static controls:Corners.Panel}">
               <StackPanel x:Name="Transport" Orientation="Horizontal" Margin="4,0">
                 <Button x:Name="Previous" Style="{StaticResource Tool}" Content="&#xE892;" ToolTip="上一项  Page Up" AutomationProperties.Name="上一项"/>
                 <Button x:Name="Toggle" Style="{StaticResource Tool}" Tag="Circle" FontSize="20" Foreground="#101010" Background="{DynamicResource Accent}"
@@ -117,7 +117,7 @@
                 <Button x:Name="Next" Style="{StaticResource Tool}" Content="&#xE893;" ToolTip="下一项  Page Down" AutomationProperties.Name="下一项"/>
               </StackPanel>
             </controls:LiquidGlass>
-            <controls:LiquidGlass x:Name="VolumeGroup" Grid.Column="1" Kind="Transport" Radius="12" HorizontalAlignment="Left" Margin="12,0">
+            <controls:LiquidGlass x:Name="VolumeGroup" Grid.Column="1" Kind="Transport" Radius="{x:Static controls:Corners.Panel}" HorizontalAlignment="Left" Margin="12,0">
               <DockPanel Margin="4,0,12,0">
                 <Button x:Name="Sound" Style="{StaticResource Tool}" Content="&#xE767;" ToolTip="静音  M" AutomationProperties.Name="静音"/>
                 <controls:TransportSlider x:Name="Volume" Style="{StaticResource {x:Type Slider}}" Maximum="100"
@@ -127,7 +127,7 @@
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
               </DockPanel>
             </controls:LiquidGlass>
-            <controls:LiquidGlass x:Name="MediaGroup" Grid.Column="2" Kind="Transport" Radius="12" Margin="0,0,12,0">
+            <controls:LiquidGlass x:Name="MediaGroup" Grid.Column="2" Kind="Transport" Radius="{x:Static controls:Corners.Panel}" Margin="0,0,12,0">
               <StackPanel Orientation="Horizontal" Margin="4,0">
                 <Button x:Name="Rate" Style="{StaticResource Quiet}" Width="56" Height="32" MinHeight="0" Padding="4,0"
                         Background="#1CFFFFFF" VerticalAlignment="Center" Margin="4,0" Foreground="White" Content="1×" FontWeight="SemiBold"
@@ -146,7 +146,7 @@
                 </Button>
               </StackPanel>
             </controls:LiquidGlass>
-            <controls:LiquidGlass x:Name="ScreenGroup" Grid.Column="3" Kind="Transport" Radius="12">
+            <controls:LiquidGlass x:Name="ScreenGroup" Grid.Column="3" Kind="Transport" Radius="{x:Static controls:Corners.Panel}">
               <StackPanel Orientation="Horizontal" Margin="4,0">
                 <Button x:Name="OptionsButton" Style="{StaticResource Tool}" Content="&#xE713;" ToolTip="播放设置" AutomationProperties.Name="播放设置"/>
                 <Button x:Name="Full" Style="{StaticResource Tool}" Content="&#xE740;" ToolTip="全屏  F" AutomationProperties.Name="全屏"/>
@@ -156,7 +156,7 @@
         </Grid>
       </Grid>
       <!-- Above the entire transport hit surface, below the modal drawer. Its position is independent of auto-hide. -->
-      <controls:LiquidGlass x:Name="Skip" Kind="Transport" Radius="12" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+      <controls:LiquidGlass x:Name="Skip" Kind="Transport" Radius="{x:Static controls:Corners.Panel}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                             Visibility="Collapsed" Margin="0,0,24,128">
         <!-- A fixed rounded clip contains the expanding fill, beneath both hit targets. -->
         <Grid x:Name="SkipFill" Background="#56000000" IsHitTestVisible="False" Visibility="Collapsed">
@@ -194,14 +194,14 @@
     </Grid>
     <!-- The readout follows the transport's visibility. Keep it outside the
          compact title strip so the changing digits cannot move the back key. -->
-    <controls:GlassBorder x:Name="NetworkBadge" Kind="Badge" CornerRadius="6" Width="72" Height="22" Padding="4,0"
+    <controls:GlassBorder x:Name="NetworkBadge" Kind="Badge" CornerRadius="{x:Static controls:Corners.SmallRadius}" Width="72" Height="22" Padding="4,0"
                           HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24,68,0,0"
                           IsHitTestVisible="False" Visibility="Collapsed" Panel.ZIndex="3">
       <TextBlock x:Name="NetworkSpeed" FontSize="11" Foreground="White" VerticalAlignment="Center"
                  Typography.NumeralAlignment="Tabular" TextAlignment="Center"
                  AutomationProperties.HelpText="网络读取速度"/>
     </controls:GlassBorder>
-    <controls:LiquidGlass x:Name="Drawer" Kind="Drawer" Radius="12" Margin="24" Width="368" Panel.ZIndex="2"
+    <controls:LiquidGlass x:Name="Drawer" Kind="Drawer" Radius="{x:Static controls:Corners.Panel}" Margin="24" Width="368" Panel.ZIndex="2"
                           Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom" MaxHeight="720">
       <DockPanel x:Name="DrawerBody" Margin="20,16,20,20">
         <DockPanel x:Name="DrawerHeader" DockPanel.Dock="Top" Margin="0,0,0,12">
@@ -213,7 +213,7 @@
         </controls:SmoothScrollViewer>
       </DockPanel>
     </controls:LiquidGlass>
-    <controls:LiquidGlass x:Name="PinnedAction" Width="36" Height="36" Radius="10" Kind="Transport"
+    <controls:LiquidGlass x:Name="PinnedAction" Width="36" Height="36" Radius="{x:Static controls:Corners.Control}" Kind="Transport"
                           Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top"
                           Margin="0,8,8,0" Panel.ZIndex="4">
       <Button x:Name="Unpin" Width="36" Height="36" Style="{StaticResource Tool}" FontSize="15"

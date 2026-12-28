@@ -1,3 +1,4 @@
+using System.Windows.Automation;
 using Microsoft.Win32;
 
 namespace LovisPlayer.Desktop;
@@ -8,10 +9,24 @@ public partial class MainWindow
     {
         SourceKind.Emby => Glyph.Internet,
         SourceKind.WebDav => Glyph.Library,
-        SourceKind.OpenList => Glyph.Cloud,
+        SourceKind.OpenList or SourceKind.PikPak => Glyph.Cloud,
         SourceKind.Playlist => Glyph.List,
         _ => Glyph.Folder
     };
+
+    private const string PlaybackThreadsHelp = "仅支持分段读取的 HTTP(S) 原文件可使用多线程。HLS 和转码视频使用单线程。";
+
+    private static ComboBox PlaybackThreadPicker(LibrarySource? source, Action<int> change)
+    {
+        var picker = Choices(Enumerable.Range(1, LibrarySource.MaxPlaybackThreads).Select(n => $"{n} 线程"),
+            (source?.PlaybackThreads ?? 1) - 1, index => change(index + 1));
+        AutomationProperties.SetName(picker, "播放线程数");
+        AutomationProperties.SetHelpText(picker, PlaybackThreadsHelp);
+        return picker;
+    }
+
+    private static void AddPlaybackThreads(Sheet dialog, LibrarySource? source, Action<int> change) =>
+        dialog.Body.Children.Add(Labeled("播放线程数", PlaybackThreadPicker(source, change), PlaybackThreadsHelp));
 
     private void ShowSources()
     {
@@ -21,18 +36,33 @@ public partial class MainWindow
             foreach (var source in Options.Sources)
             {
                 bool active = source.Key == Emby?.Server.Key;
-                var icon = Card(Icon(SourceIcon(source.Kind), 20, active ? "BrandAccent" : "Body"), GlassKind.Inset, 8);
+                var icon = Card(Icon(SourceIcon(source.Kind), 20, active ? "BrandAccent" : "Body"),
+                    GlassKind.Inset, Corners.Control);
                 icon.Width = icon.Height = 44;
                 var row = new DockPanel();
                 row.Children.Add(icon.Space(right: 16));
-                var label = Column(Txt(source.Name, 16, "Text", true), Txt(Format.Join(source.TypeName,
-                    source.Kind == SourceKind.Emby ? source.UserName : null, source.SafeAddress), 13, "Muted").Space(top: 4));
+                string detail = source.Kind == SourceKind.PikPak
+                    ? Format.Join(source.TypeName, source.Secret.Length == 0 ? "需要重新授权" : "只读访问")
+                    : Format.Join(source.TypeName, source.Kind == SourceKind.Emby ? source.UserName : null, source.SafeAddress);
+                var label = Column(Txt(source.Name, 16, "Text", true), Txt(detail, 13, "Muted").Space(top: 4));
                 label.VerticalAlignment = VerticalAlignment.Center;
                 row.Children.Add(label);
                 var actions = Row();
                 if (active) actions.Children.Add(Pill("当前服务器", GlassKind.Inset).Space(right: 12));
+                if (source.Kind != SourceKind.Folder)
+                {
+                    var threads = PlaybackThreadPicker(source, value =>
+                    {
+                        source.PlaybackThreads = value;
+                        _app.Save();
+                    });
+                    threads.ToolTip = "播放线程数 · 下次播放时生效\n" + PlaybackThreadsHelp;
+                    actions.Children.Add(threads.Space(right: 12));
+                }
                 actions.Children.Add(Btn(source.Kind == SourceKind.Emby && !active ? "切换" : "打开", () => OpenSource(source)));
-                actions.Children.Add(Symbol(Glyph.Edit, source.Kind == SourceKind.Emby ? "重新登录" : "编辑", () => Edit(source)).Space(left: 8));
+                var edit = source.Kind == SourceKind.PikPak ? Btn("重新授权", () => Edit(source), "SoftAction") :
+                    Symbol(Glyph.Edit, source.Kind == SourceKind.Emby ? "重新登录" : "编辑", () => Edit(source));
+                actions.Children.Add(edit.Space(left: 8));
                 actions.Children.Add(Symbol(Glyph.Remove, "移除", () => Remove(source)).Space(left: 4));
                 Page.Children.Add(Card(Sides(row.Space(right: 16), actions), padding: 16).Space(bottom: 12));
             }
@@ -50,6 +80,10 @@ public partial class MainWindow
             Page.Children.Add(grid);
         }
         Page.Children.Add(SectionHeading("网盘"));
+        var pikpak = Column(Txt("PikPak", 16, "Text", true),
+            Txt("在浏览器中授权后，可只读浏览个人网盘、查看图片和播放视频。", 14, "Body", wrap: true).Space(top: 6));
+        Page.Children.Add(Card(Sides(pikpak.Space(right: 16), Btn("连接 PikPak", () => AddPikPak(), "Primary", Glyph.Cloud)),
+            padding: 24).Space(bottom: 12));
         var explain = Column(Txt("使用网关或本地挂载", 16, "Text", true),
             Txt("已通过 OpenList、AList 或 WebDAV 挂载的网盘可以直接浏览。同步到 Windows 的网盘目录可作为本地文件夹添加。", 14, "Body", wrap: true).Space(top: 8),
             Txt("115、123 云盘、阿里云盘、百度网盘、夸克和 OneDrive 的独立账号授权暂未接入。", 13, "Muted", wrap: true).Space(top: 8),
@@ -65,11 +99,12 @@ public partial class MainWindow
         var dialog = new Sheet(this, network ? "网盘与 NAS" : "添加媒体源");
         dialog.Option("飞牛影视（局域网）", "通过 IP 连接，读取并同步播放进度", Glyph.Internet, () => AddEmby(fnTv: true));
         if (!network) dialog.Option("Emby", "从服务器同步媒体库、收藏与进度", Glyph.Internet, () => AddEmby());
+        dialog.Option("PikPak", "在浏览器中授权，查看网盘图片和播放视频", Glyph.Cloud, () => AddPikPak());
         dialog.Option("本地目录 / SMB", "文件夹、映射驱动器和 Windows 共享", Glyph.Folder, () => AddFolder());
         dialog.Option("WebDAV", "通过 HTTP 或 HTTPS 浏览远程文件", Glyph.Library, () => AddLocation(SourceKind.WebDav));
         dialog.Option("OpenList / AList", "访问网关中已挂载的网盘", Glyph.Cloud, () => AddLocation(SourceKind.OpenList));
         if (!network) dialog.Option("播放列表", "导入本地 M3U、M3U8 或网络订阅", Glyph.List, () => AddLocation(SourceKind.Playlist));
-        if (network) dialog.Hint("支持通过网关访问 115、阿里云盘、百度网盘等。直接授权接口暂未接入。");
+        if (network) dialog.Hint("其他网盘可通过 WebDAV、OpenList 或本地挂载访问。");
         dialog.ShowDialog();
     }
 
@@ -78,6 +113,7 @@ public partial class MainWindow
         switch (source.Kind)
         {
             case SourceKind.Emby: AddEmby(source); break;
+            case SourceKind.PikPak: AddPikPak(source); break;
             case SourceKind.Folder: AddFolder(source); break;
             default: AddLocation(source.Kind, source); break;
         }
@@ -101,6 +137,9 @@ public partial class MainWindow
         Warn();
         address.TextChanged += (_, _) => Warn();
         dialog.Body.Children.Add(insecure);
+        // Adding an account can resolve to an existing source. Keep its preference unless explicitly changed.
+        int? playbackThreads = null;
+        AddPlaybackThreads(dialog, previous, value => playbackThreads = value);
         dialog.Hint("只保存当前 Windows 用户加密的登录令牌。");
         LibrarySource? connected = null;
         dialog.Submit("登录", async ct =>
@@ -123,6 +162,7 @@ public partial class MainWindow
                 connected = match;
             }
             else connected = result;
+            if (playbackThreads is int count) connected.PlaybackThreads = count;
         });
         dialog.Loaded += (_, _) => { if (previous == null) address.Focus(); else secret.Focus(); };
         bool ok = dialog.ShowDialog() == true;
@@ -173,6 +213,11 @@ public partial class MainWindow
         {
             var client = _app.ClientFor(source);
             _ = RevokeAsync(client);
+        }
+        if (source.Kind == SourceKind.PikPak)
+        {
+            InvalidatePages();
+            _ = RevokePikPakAsync(source);
         }
         Options.Forget(source);
         if (active) { _app.Select(Options.ActiveSource); _views = []; }
@@ -282,6 +327,8 @@ public partial class MainWindow
             dialog.Body.Children.Add(warning);
             dialog.Hint("凭据会使用当前 Windows 账号加密保存。");
         }
+        int playbackThreads = previous?.PlaybackThreads ?? 1;
+        if (kind != SourceKind.Folder) AddPlaybackThreads(dialog, previous, value => playbackThreads = value);
         LibrarySource? source = null;
         IReadOnlyList<LibraryEntry>? verifiedEntries = null;
         dialog.Submit("验证并保存", async ct =>
@@ -303,6 +350,7 @@ public partial class MainWindow
                 Kind = kind,
                 Name = label.Length == 0 ? path : label,
                 UserName = user.Text.Trim(),
+                PlaybackThreads = playbackThreads,
                 Secret = keepSecret ? previous!.Secret : password.Password
             };
             verifiedEntries = await _app.Files.BrowseAsync(candidate, ct: ct);

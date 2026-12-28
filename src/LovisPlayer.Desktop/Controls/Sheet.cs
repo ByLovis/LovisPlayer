@@ -31,9 +31,10 @@ internal sealed class Sheet : Window
             CaptionHeight = 0,
             ResizeBorderThickness = new(0),
             GlassFrameThickness = new(0),
-            CornerRadius = new(12),
+            CornerRadius = Corners.ChromeRadius,
             UseAeroCaptionButtons = false
         });
+        SourceInitialized += (_, _) => WindowBounds.TrackCorners(this, new System.Windows.Interop.WindowInteropHelper(this).Handle);
         var header = Sides(Txt(title, 20, "Text", true), Symbol(Glyph.Close, "关闭", Close, 13));
         header.Background = Brushes.Transparent;
         header.MouseLeftButtonDown += (_, e) => { if (!e.Handled && e.LeftButton == MouseButtonState.Pressed) DragMove(); };
@@ -53,7 +54,7 @@ internal sealed class Sheet : Window
         });
         Background = ColorOf("LibraryBackdrop");
         var surface = new Grid { Background = Brushes.Transparent, ClipToBounds = true };
-        surface.Children.Add(new GlassBorder { Kind = GlassKind.Panel, IsHitTestVisible = false });
+        surface.Children.Add(new GlassBorder { Kind = GlassKind.Panel, CornerRadius = Corners.WindowRadius, IsHitTestVisible = false });
         surface.Children.Add(root.Space(24, 20, 24, 24));
         surface.Children.Add(PageLight);
         Content = surface;
@@ -91,6 +92,12 @@ internal sealed class Sheet : Window
 
     public void Hint(string text) => Body.Children.Add(Txt(text, 13, "Muted", wrap: true).Space(top: 8, bottom: 4));
 
+    internal void ShowError(string message)
+    {
+        _error.Text = message;
+        _error.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     public void Submit(string label, Func<CancellationToken, Task> accept, bool destructive = false)
     {
         var cancel = Btn("取消", Close, "SoftAction");
@@ -115,8 +122,7 @@ internal sealed class Sheet : Window
             catch (Exception error)
             {
                 if (_closed) return;
-                _error.Text = Failure(error);
-                _error.Visibility = Visibility.Visible;
+                ShowError(Failure(error));
                 ok.Content = label;
                 ok.IsEnabled = Body.IsEnabled = true;
             }

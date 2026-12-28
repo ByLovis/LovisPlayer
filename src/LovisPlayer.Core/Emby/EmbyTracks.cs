@@ -3,6 +3,8 @@ namespace LovisPlayer.Core;
 /// <summary>Indices belong to one Emby media source. A null choice leaves that lane on automatic.</summary>
 public readonly record struct StreamSelection(int? AudioIndex = null, int? SubtitleIndex = null)
 {
+    // Local presentation only. PlaybackInfo and progress reports use the original stream index.
+    public bool TranslateSubtitle { get; init; }
     public const int SubtitlesOff = -1;
     public bool RequiresSource => AudioIndex >= 0 || SubtitleIndex >= 0;
 }

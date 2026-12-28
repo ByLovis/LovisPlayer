@@ -21,7 +21,8 @@ internal sealed record OpenRequest
     private static IEnumerable<string> Clean(IEnumerable<string> paths) =>
         paths.Select(s => s.Trim().Trim('"')).Where(s => s.Length > 0);
 
-    internal static async Task<OpenRequest> ParseAsync(IEnumerable<string> paths, CancellationToken ct)
+    internal static async Task<OpenRequest> ParseAsync(IEnumerable<string> paths, CancellationToken ct,
+        bool rememberStream = false)
     {
         ct.ThrowIfCancellationRequested();
         var list = Clean(paths).ToArray();
@@ -43,7 +44,7 @@ internal sealed record OpenRequest
                 new Uri(first).AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)))
                 return new() { Playlist = first };
         }
-        var items = media.Select(PlayItem.Direct).ToArray();
+        var items = media.Select(path => PlayItem.Direct(path, rememberStream)).ToArray();
         if (items.Length == 1) items[0] = items[0] with { Subtitles = subs };
         return new() { Items = items, Subtitles = subs };
     }

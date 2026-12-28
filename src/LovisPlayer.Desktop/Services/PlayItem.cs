@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using LovisPlayer.Playback;
 
 namespace LovisPlayer.Desktop.Services;
@@ -5,36 +7,52 @@ namespace LovisPlayer.Desktop.Services;
 internal sealed record PlayItem(string Title, string Path, LibrarySource? Source = null, MediaItem? Media = null)
 {
     public IReadOnlyList<string> Subtitles { get; init; } = [];
+    public bool ExcludeFromHistory { get; private init; }
     public bool IsTest { get; init; }
     public bool Restart { get; init; }
     public string? Version { get; init; }
+    public string? CachedPosterTag { get; init; }
     public StreamSelection Streams { get; init; }
     public string Key => $"{Source?.Key}/{Path}";
     public string RuleKey => Media?.SeriesId != null ? $"{Source?.Key}/series/{Media.SeriesId}" :
         Source?.Kind == SourceKind.Emby ? Key :
         Source != null ? $"{Source.Key}/folder/{FileLibrary.Parent(Path)}" :
-        FileLibrary.IsStream(Path) ? Key : "folder/" + System.IO.Path.GetDirectoryName(Path);
+        FileLibrary.IsStream(Path) ? StreamRuleKey(Path) : "folder/" + System.IO.Path.GetDirectoryName(Path);
 
-    public static PlayItem Direct(string path)
+    internal static string StreamRuleKey(string address) =>
+        "stream/" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(address)));
+
+    public static PlayItem Direct(string path, bool rememberStream = false)
     {
-        string title;
         if (FileLibrary.IsStream(path))
         {
             var uri = new Uri(path);
-            title = Uri.UnescapeDataString(System.IO.Path.GetFileName(uri.AbsolutePath));
-            if (title.Length == 0 || title.Length > 110) title = uri.DnsSafeHost;
+            // Signed endpoints often put opaque credentials in the final path segment.
+            var title = uri.DnsSafeHost;
+            if (uri.Query.Length == 0 && FileLibrary.IsMedia(path))
+            {
+                string name = Uri.UnescapeDataString(System.IO.Path.GetFileName(uri.AbsolutePath));
+                if (name.Length is > 0 and <= 110 && !name.Any(char.IsControl)) title = name;
+            }
+            return new(title, path) { ExcludeFromHistory = !rememberStream };
         }
-        else title = System.IO.Path.GetFileName(path.TrimEnd('\\', '/'));
-        return new(title, path);
+        return new(System.IO.Path.GetFileName(path.TrimEnd('\\', '/')), path);
     }
 
     public static PlayItem FromEntry(LibrarySource source, LibraryEntry entry) =>
-        new(entry.Title, entry.Path, source) { Subtitles = entry.Subtitles };
+        new(entry.Title, entry.Path, source)
+        {
+            Subtitles = entry.Subtitles,
+            CachedPosterTag = source.Kind == SourceKind.PikPak ? PikPakArtwork.CacheTag(source, entry) : null
+        };
 
     public static PlayItem FromEmby(LibrarySource source, MediaItem media) => new(media.FullTitle, media.Id, source, media);
 }
 
-internal sealed record SubtitleFile(string Address, string Title, string Language, bool Default, int? Index = null);
+internal sealed record SubtitleFile(string Address, string Title, string Language, bool Default, int? Index = null)
+{
+    internal const string NetworkTitle = "网络字幕";
+}
 
 /// <summary>Playback resources and progress tracking belong to exactly one video in the queue.</summary>
 internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDisposable
@@ -60,6 +78,97 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     public List<SubtitleFile> Subtitles { get; } = [];
     public bool SyncWarning => Volatile.Read(ref _syncWarning);
     public bool IsRemote { get; private set; }
+    private PlaybackBytes? _playbackBytes;
+    internal PlaybackBytes? Buffer => _playbackBytes;
+    internal bool HasPlaybackStore => _playbackBytes != null;
+    internal bool HasPlaybackBuffer => _playbackBytes is { Length: > 0 };
+    internal BufferedAudio? AudioBuffer { get; private set; }
+    internal BufferedSubtitles BufferedSubtitles { get; } = new(app.Log);
+    internal DiskBufferClock? DiskClock { get; private set; }
+    private PlaybackSnapshot? _sample, _withDisk;
+    private long _diskLoad, _diskRestart, _diskGeneration;
+    private DiagnosticEvent? _lastDiskStatus;
+
+    private PlaybackBytes NewBuffer()
+    {
+        _playbackBytes = new(Math.Clamp(app.Settings.Player.CacheLimitMiB + 16, 32, 96),
+            app.Settings.Player.CacheLimitMiB, app.Settings.Player.DiskCache);
+        if (_playbackBytes.Disk != null) DiskClock = new(_playbackBytes);
+        AudioBuffer = new(_playbackBytes, app.Log);
+        return _playbackBytes;
+    }
+
+    internal void UpdateDiskClock(PlaybackSnapshot native)
+    {
+        if (DiskClock == null || Buffer?.Disk is not { } disk) return;
+        _sample = _withDisk = null;
+        _diskLoad = native.LoadId;
+        _diskRestart = native.RestartCount;
+        _diskGeneration = disk.Generation;
+        if (native.Started && !native.Seeking)
+        {
+            var status = disk.Available ? DiagnosticEvent.DiskCacheActive :
+                disk.Failed ? DiagnosticEvent.DiskCacheFailed : DiagnosticEvent.DiskCacheUnavailable;
+            if (_lastDiskStatus != status)
+            {
+                app.Log.Write(status, native.LoadId);
+                _lastDiskStatus = status;
+            }
+        }
+        DiskClock.Update(native);
+    }
+
+    // Keep the engine's starvation flags and its native queue independent
+    // from the relay's read-ahead. Never substitute an estimated bitrate.
+    internal PlaybackSnapshot WithDiskCache(PlaybackSnapshot native)
+    {
+        if (DiskClock == null || Buffer?.Disk is not { Available: true } disk ||
+            native.Seeking || native.LoadId != _diskLoad || native.RestartCount != _diskRestart ||
+            disk.Generation != _diskGeneration) return native;
+        if (ReferenceEquals(_sample, native) && _withDisk != null) return _withDisk;
+        double end = Math.Max(native.Cache.BufferedUntil(native.Position, native.Duration) ?? native.Position,
+            DiskClock.ThroughSeconds);
+        bool eof = native.Cache.Eof || disk.Written >= disk.Length && end >= native.Duration - .5;
+        _sample = native;
+        return _withDisk = native with
+        {
+            Cache = native.Cache with
+            {
+                Bytes = disk.ForwardBytes,
+                Seconds = Math.Max(0, end - native.Position),
+                End = end,
+                Eof = eof
+            }
+        };
+    }
+
+    // Runs even when playback is paused or no model is loaded. Only prepare
+    // media tracks here. Recognition and network translation remain opt-in.
+    internal void PrepareTracks(PlaybackSnapshot state, PlaybackTrack? subtitle)
+    {
+        if (_playbackBytes is not { } bytes || AudioBuffer is not { } audio) return;
+        audio.Update(state);
+        BufferedSubtitles.Update(bytes, state, subtitle);
+        if (!state.Started || state.Seeking) return;
+        bool hasAudio = state.Tracks.Any(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 });
+        bool hasText = subtitle is { External: false, Translated: false } && SubtitleCue.IsText(subtitle.Codec);
+        if (!state.Seekable || !state.CanReadTimeline || !hasAudio && !hasText)
+        {
+            bytes.SuspendExtraction();
+            return;
+        }
+        if (state.Cache.BufferedUntil(state.Position, state.Duration) is not { } end) return;
+        double ready = end;
+        if (hasAudio) ready = Math.Min(ready, audio.ThroughSeconds);
+        if (hasText) ready = Math.Min(ready, BufferedSubtitles.ThroughSeconds);
+        bytes.TrackExtraction(state.Position, end, ready);
+    }
+
+    public int PlaybackThreads { get; private set; } = 1;
+    public int ParallelPeak => _relay?.ParallelPeak ?? 0;
+    public int ParallelCompleted => _relay?.ParallelCompleted ?? 0;
+    public bool ParallelFallback => _relay?.ParallelFallback == true;
+    public string? ParallelReason => _relay?.ParallelReason;
     public long? Received => _relayedMedia ? _relay?.MediaBytesReceived : null;
     private bool _relayedMedia;
     public long PreloadedBytes => _relay?.PreloadedBytes ?? 0;
@@ -70,8 +179,9 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             ? _relay.PreloadAsync(Address, budget, defer, ct)
             : Task.FromResult(0L);
 
-    public async Task PrepareAsync(CancellationToken ct)
+    public async Task PrepareAsync(CancellationToken ct, int? playbackThreads = null)
     {
+        PlaybackThreads = Math.Clamp(playbackThreads ?? Item.Source?.PlaybackThreads ?? 1, 1, LibrarySource.MaxPlaybackThreads);
         var history = app.Settings.History.FirstOrDefault(x => x.Key == Item.Key);
         ResumeAt = history?.Resume ?? 0;
         if (Item.Source is { Kind: SourceKind.Emby } server)
@@ -86,13 +196,16 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             if (history?.Interrupted == true && history.Resume > 0 && Media.Resume == 0 && Media.UserData?.Played != true)
                 ResumeAt = history.Resume;
             if (recent.HasValue && app.Settings.ReportProgress) ResumeAt = recent.Value;
-            Ticket = await _client.PrepareAsync(Media, Item.Version, app.Settings.VersionPreference, ct, Item.Streams);
+            Ticket = await _client.PrepareAsync(Media, Item.Version, app.Settings.VersionPreference, ct, Item.Streams,
+                app.Settings.VersionFor(server, Media));
             ct.ThrowIfCancellationRequested();
             if (Ticket.Source.Container?.Equals("iso", StringComparison.OrdinalIgnoreCase) == true && !Ticket.Transcoding)
                 throw new InvalidDataException("远程 ISO 请先挂载为 Windows 共享或下载到本机，再打开镜像。");
-            _relay = new MediaRelay();
+            _relay = app.CreateRelay();
             string? extension = Ticket.Transcoding ? "m3u8" : Ticket.Source.Container?.Split(',').FirstOrDefault();
-            Address = _relay.Register(Ticket.Media, extension);
+            if (Ticket.Transcoding) PlaybackThreads = 1;
+            Address = _relay.Register(Ticket.Media, extension, playbackBytes: Ticket.Transcoding ? null : NewBuffer(),
+                playbackThreads: PlaybackThreads);
             foreach (var ext in Ticket.Subtitles)
                 Subtitles.Add(new(_relay.Register(ext.Media, ext.Extension, subtitle: true), ext.Label, ext.Language, ext.Default, ext.Index));
         }
@@ -112,7 +225,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
                 foreach (string sub in Item.Subtitles.Take(24))
                 {
                     // File sources can require a round trip per subtitle. Resolve these only after first frame.
-                    string title = System.IO.Path.GetFileNameWithoutExtension(sub);
+                    string title = FileLibrary.IsStream(sub) ? SubtitleFile.NetworkTitle :
+                        System.IO.Path.GetFileNameWithoutExtension(FileLibrary.DisplayPath(Item.Source, sub));
                     Subtitles.Add(new(sub, title, "und", Item.Subtitles.Count == 1));
                 }
             }
@@ -156,9 +270,14 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     private string Register(FileResource file, string originalPath, bool subtitle = false)
     {
-        if (file.Headers.Count == 0) return file.Address;
-        _relay ??= new MediaRelay();
-        return _relay.Register(new(new(file.Address), file.Headers), Path.GetExtension(originalPath), subtitle);
+        bool share = !subtitle && Uri.TryCreate(file.Address, UriKind.Absolute, out var uri) &&
+            Endpoints.IsWeb(uri) && !FileLibrary.IsPlaylist(uri.AbsolutePath) &&
+            !uri.AbsolutePath.EndsWith(".mpd", StringComparison.OrdinalIgnoreCase);
+        if (!subtitle && (!share || file.Transcoded)) PlaybackThreads = 1;
+        if (!share && !file.RequiresRelay) return file.Address;
+        _relay ??= app.CreateRelay();
+        return _relay.RegisterFile(file, Path.GetExtension(originalPath), subtitle, playbackBytes: share ? NewBuffer() : null,
+            playbackThreads: share ? PlaybackThreads : 1);
     }
 
     public DanmuQuery? CommentQuery(bool allowFileNames)
@@ -167,12 +286,58 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         if (Item.Source?.Kind == SourceKind.Emby) return Media == null ? null : DanmuQuery.FromMedia(Media);
         // Never use EXTINF labels (which can contain arbitrary data), directory names or resolved/signed addresses.
         if (!allowFileNames || !FileLibrary.IsMedia(Item.Path)) return null;
-        return DanmuQuery.FromFileTitle(Path.GetFileName(Item.Path));
+        return DanmuQuery.FromFileTitle(Path.GetFileName(FileLibrary.DisplayPath(Item.Source, Item.Path)));
     }
 
     public void LinkSubtitle(int playerId, int serverIndex) => _externalSubtitleIndex[playerId] = serverIndex;
+    public int? SubtitleIndex(PlaybackTrack track) => track.External
+        ? _externalSubtitleIndex.TryGetValue(track.Id, out int index) ? index : null : track.FfmpegIndex;
+
+    public Task<SubtitleCue[]> ReadEmbeddedAsync(PlaybackTrack track, int? edition, CancellationToken ct,
+        RelayResponseInfo? response = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Ticket != null)
+        {
+            if (_relay == null || _client == null || track.FfmpegIndex is not { } index)
+                throw new InvalidDataException("此版本无法提取内封字幕，请选择外挂文字字幕。");
+            var stream = _client.SubtitleStream(Ticket, index);
+            return _relay.ReadTrackAsync(stream, "srt", response, address => SubtitleReader.ReadFileAsync(address, 1, ct));
+        }
+        return SubtitleReader.ReadFileAsync(Address, track.Id, ct, edition);
+    }
+
+    public Task<float[]> ReadAudioWindowAsync(PlaybackTrack audio, double start, double duration,
+        CancellationToken ct, double mediaDuration = 0, int? edition = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        // The auxiliary decoder never gets an HTTP URL. In particular a cache miss
+        // is not permission to open a second stream against the media server.
+        if (_playbackBytes == null && FileLibrary.IsStream(Address))
+            throw new InvalidDataException("此网络流无法共享音频缓存，无法预读音轨。");
+        if (AudioBuffer is { } prepared) return prepared.ReadAsync(audio, start, duration, ct, mediaDuration, edition);
+        return CaptionAudio.ReadAsync(_playbackBytes == null ? Address : "", audio.Id, audio.FfmpegIndex,
+            start, duration, ct, mediaDuration, _playbackBytes, edition);
+    }
+
+    public string? SubtitleContext()
+    {
+        // Exclude local filenames, EXTINF labels, file paths, server addresses and API tokens.
+        if (Item.Source is not { Kind: SourceKind.Emby } server || Media is not { } media) return null;
+        string? Safe(string? value, int length = 120)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Contains("://") || value.Contains('\\') ||
+                server.Secret.Length > 0 && value.Contains(server.Secret, StringComparison.Ordinal)) return null;
+            return value[..Math.Min(length, value.Length)].Trim();
+        }
+        return Format.Join(Safe(media.SeriesName), media.EpisodeNumber, Safe(media.Name), Safe(media.OriginalTitle),
+            media.Year, Safe(media.Overview, 600));
+    }
+
     public void LinkAudio(int playerId, int serverIndex) => _externalAudio = (playerId, serverIndex);
     public bool AudioChosen { get; set; }
+    public bool LocalSubtitleVisibility => _subtitleOverride.HasValue;
+    public void EnableSubtitlesForItem() => _subtitleOverride = true;
     public bool SubtitlesEnabled
     {
         get => _subtitleOverride ?? app.Settings.Player.Subtitles;
@@ -225,6 +390,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     public void Tick(PlaybackSnapshot snapshot, double clock)
     {
+        _playbackBytes?.ConfigureForward(snapshot.Cache.Bytes);
         if (!CanSample(snapshot)) return;
         var state = State(snapshot);
         if (_lastState == null)
@@ -300,6 +466,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     internal void SamplePosition(PlaybackSnapshot snapshot)
     {
+        _playbackBytes?.ConfigureForward(snapshot.Cache.Bytes);
         if (!CanSample(snapshot)) return;
         var state = State(snapshot);
         if (_lastState == null) StartReporting(state);
@@ -324,7 +491,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     private void Save(ProgressState state)
     {
-        if (Item.IsTest || !app.Settings.KeepHistory || (state.Position < 1 && !_rewound)) return;
+        if (Item.IsTest || Item.ExcludeFromHistory || !app.Settings.KeepHistory || (state.Position < 1 && !_rewound)) return;
         var art = Media != null ? EmbyClient.Artwork(Media, ArtworkType.Thumb, 520) : null;
         app.Settings.Record(new HistoryEntry
         {
@@ -334,7 +501,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             Title = Item.Title,
             PosterType = art?.Type ?? "Primary",
             PosterItem = art?.ItemId,
-            PosterTag = art?.Tag,
+            PosterTag = art?.Tag ?? Item.CachedPosterTag,
             Seconds = state.Position,
             Duration = state.Duration,
             Interrupted = _interrupted
@@ -360,8 +527,16 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     {
         var relay = _relay;
         _relay = null;
+        BufferedSubtitles.Dispose();
+        var probe = DiskClock?.StopAsync() ?? Task.CompletedTask;
+        DiskClock = null;
+        _sample = _withDisk = null;
+        var audio = AudioBuffer?.StopAsync() ?? Task.CompletedTask;
+        AudioBuffer = null;
+        var storage = _playbackBytes?.CloseAsync() ?? Task.CompletedTask;
+        _playbackBytes = null;
         var report = CompleteAsync(finished);
-        return (relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, report);
+        return (Task.WhenAll(relay?.DisposeAsync().AsTask() ?? Task.CompletedTask, audio, storage, probe), report);
     }
 
     public ValueTask DisposeAsync()

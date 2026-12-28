@@ -166,7 +166,8 @@ internal static class WindowModeTests
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 await CheckVideoAsync(engine, mpv, target);
                 PlayerPerformanceTests.CheckPrimary(player, ui, display);
-                foreach (var id in new[] { owner, hud, host.Handle, mpv }) CheckClient(id, target);
+                foreach (var id in new[] { owner, hud, host.Handle, mpv })
+                    CheckClient(id, target, id == owner && !full && player.WindowState == WindowState.Normal);
                 if (player.State.LoadId != load || !player.State.Loaded ||
                     AutomationProperties.GetName(ui.Full) != (full ? "退出全屏" : "全屏"))
                     throw new InvalidOperationException($"{stage} restarted the media or left the wrong command active.");
@@ -218,7 +219,7 @@ internal static class WindowModeTests
             {
                 Click(ui.Full);
                 var target = i % 2 == 0 ? info.Screen : normal;
-                CheckClient(owner, target);
+                CheckClient(owner, target, rounded: i % 2 == 1);
                 VerifyChange("rapid toggles", target);
             }
             await InspectAsync("rapid final", normal, false);
@@ -332,6 +333,8 @@ internal static class WindowModeTests
         throw new TimeoutException($"Video did not reach {target}.");
     }
 
+    internal static Task ExerciseMaximizedAsync(Window window, Func<Task> check) => MaxAsync(window, _ => check());
+
     private static async Task MaxAsync(Window window, Func<MonitorInfo, Task> check)
     {
         var id = new WindowInteropHelper(window).Handle;
@@ -365,7 +368,7 @@ internal static class WindowModeTests
         }
     }
 
-    private static void CheckClient(nint id, Bounds expected)
+    private static void CheckClient(nint id, Bounds expected, bool rounded = false)
     {
         var b = Client(id);
         if (b != expected) throw new InvalidOperationException($"Expected {expected}, got {b}.");
@@ -373,10 +376,14 @@ internal static class WindowModeTests
         if (region == 0) throw new InvalidOperationException("Could not allocate a window region.");
         try
         {
-            if (GetWindowRgn(id, region) == 0) return;
+            if (GetWindowRgn(id, region) == 0)
+            {
+                if (rounded) throw new InvalidOperationException("Expected a rounded native client.");
+                return;
+            }
             foreach (int x in new[] { 0, b.Width - 1 })
                 foreach (int y in new[] { 0, b.Height - 1 })
-                    if (!PtInRegion(region, x, y)) throw new InvalidOperationException($"Missing corner at {x},{y}.");
+                    if (PtInRegion(region, x, y) == rounded) throw new InvalidOperationException($"Unexpected corner at {x},{y}.");
         }
         finally { DeleteObject(region); }
     }

@@ -23,6 +23,23 @@ internal static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // This opt-in check uses the desktop account. Keep failures out of the WPF
+        // harness's exception/stack reporter, and never fall through to fixture tests.
+        if (args is ["--live-pikpak", ..]) return LivePikPakTests.RunAsync(args).GetAwaiter().GetResult();
+        if (args is ["--track-backlog"] or ["--audio-preread", ..])
+        {
+            try
+            {
+                if (args[0] == "--audio-preread") AudioPrereadAsync(args.ElementAtOrDefault(1)).GetAwaiter().GetResult();
+                else CheckBacklogAsync(Console.ReadLine()).GetAwaiter().GetResult();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex is TestFailure ? ex.Message : ex.GetType().Name);
+                return 1;
+            }
+        }
         var wpf = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         foreach (var name in new[] { "Colors", "Controls" })
             wpf.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -31,7 +48,8 @@ internal static partial class Program
             });
         bool live = args is ["--live" or "--live-seek", _, ..];
         var background = new BackgroundWindows(wpf);
-        if (args is ["--capture" or "--layout", _] or ["--accounts" or "--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--tracks" or "--library-selection" or "--video-glass", "--capture", _] or ["--live" or "--tracks", _, "--capture", _])
+        if (args is ["--capture" or "--layout", _] or ["--accounts" or "--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--translation" or "--tracks" or "--library-selection" or "--video-glass" or "--pikpak", "--capture", _] or ["--live" or "--tracks", _, "--capture", _]
+            or ["--live-captions", _, _, _, "--capture", _])
         {
             _captures = Path.GetFullPath(args[^1]);
             Directory.CreateDirectory(_captures);
@@ -60,6 +78,40 @@ internal static partial class Program
             {
                 if (args is ["--driver-host"] or ["--driver-host", "player"]) await DriverHost.RunAsync(args.Length == 2);
                 else if (args is ["--driver-host", ..]) throw new TestFailure("Usage: --driver-host [player]");
+                else if (args is ["--live-captions", _, _, _] or ["--live-captions", _, _, _, "--capture", _])
+                    await LiveCaptionTests.RunAsync(args[1], args[2], args[3]);
+                else if (args is ["--open-link"]) await OpenLinkAsync(Console.ReadLine());
+                else if (args is ["--source-threads"]) await SourceThreadChecksAsync();
+                else if (args is ["--speech-settings"]) await SpeechSettingsChecksAsync();
+                else if (args is ["--corners"]) await CornerChecksAsync(Console.ReadLine());
+                else if (args is ["--cache-settings"]) await CacheSettingsChecksAsync();
+                else if (args is ["--seek-preread"] or ["--seek-preread", _]) await SeekPrereadAsync(args.ElementAtOrDefault(1));
+                else if (args is ["--large-emby", var modelPath, var cacheMode]) await LargeEmbyAsync(modelPath, cacheMode);
+                else if (args is ["--large-emby", ..]) throw new TestFailure("Expected model path and mode.");
+                else if (args is ["--cache-limit", "256" or "512" or "1024" or "2048" or "4096" or "8192"])
+                    await StreamTranslationAsync(Console.ReadLine(), 4, int.Parse(args[1]), args[0]);
+                else if (args is ["--stream-translation", _, _,
+                    "--speech" or "--speech-ahead" or "--emby-audio" or "--separation" or "--separation-seek" or "--separation-full", var speechModel])
+                    await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args[3], speechModel);
+                else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby" or "--buffer-compare" or "--steady" or "--wide-buffer" or "--separation-end"])
+                    await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args.Last());
+                else if (args is ["--live-models"])
+                {
+                    var root = Directory.CreateTempSubdirectory("LovisPlayer-real-catalog-");
+                    try
+                    {
+                        using var app = new PlayerServices(root.FullName);
+                        app.Settings.SubtitleTranslation = new() { Endpoint = SubtitleTranslationOptions.OpenAiBase };
+                        await StreamModelChecks.RunAsync(app);
+                    }
+                    finally { root.Delete(recursive: true); }
+                }
+                else if (args is ["--caption-checks"])
+                {
+                    await CaptionChecksAsync();
+                    await SubtitlePositionTests.RunAsync();
+                }
+                else if (args is ["--live-captions", ..]) throw new TestFailure("Usage: --live-captions <tiny.bin> <clip> <expected> [--capture <folder>]");
                 else if (args is ["--live-seek", var origin]) await LiveTransportTests.RunAsync(origin, ReadSecret);
                 else if (args is ["--live-seek", ..]) throw new TestFailure("Usage: --live-seek https://emby.example.org");
                 else if (args is ["--danmu-render"])
@@ -75,7 +127,9 @@ internal static partial class Program
                     await PlayerPerformanceTests.RunControlsAsync(primaryControls, onPrimary: true);
                 else if (args is ["--measure-player", var fixtures]) await PlayerPerformanceTests.RunAsync(fixtures);
                 else if (args is ["--samples", var directory]) await SamplePackTests.RunAsync(directory);
+                else if (args is ["--pikpak"] or ["--pikpak", "--capture", _]) await PikPakAsync();
                 else if (args is ["--subtitle-position"] or ["--subtitle-position", "--capture", _]) await SubtitlePositionTests.RunAsync();
+                else if (args is ["--translation"] or ["--translation", "--capture", _]) await SubtitleTranslationAsync();
                 else if (args is ["--sidebar"] or ["--sidebar", "--capture", _]) await SurfaceChecksAsync(sidebarOnly: true);
                 else if (args is ["--measure-library"]) await SurfaceChecksAsync(measure: true);
                 else if (args is ["--surfaces"] or ["--surfaces", "--capture", _]) await SurfaceChecksAsync();
@@ -107,12 +161,13 @@ internal static partial class Program
                 else if (args is ["--tracks"] or ["--tracks", "--capture", _]) await TrackPickerTests.RunAsync();
                 else if (args is ["--tracks", _] or ["--tracks", _, "--capture", _]) await TrackPickerTests.RunAsync(args[1]);
                 else await StartAsync(live ? args[1] : null, args is ["--stress"], args is ["--layout", _]);
-                background.Verify();
+                if (args is not ["--seek-preread", ..]) background.Verify();
                 result = 0;
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine((live || args is ["--danmu-render"]) && ex is not TestFailure ? ex.GetType().Name : ex.Message);
+                Console.Error.WriteLine((live || args is ["--large-emby", ..] or ["--seek-preread", ..] or ["--danmu-render"] or ["--stream-translation", ..] or ["--live-models"] or ["--open-link"])
+                    && ex is not TestFailure ? ex.GetType().Name : ex.Message);
                 Console.Error.WriteLine(ex.StackTrace);
             }
             finally { pulse.Stop(); wpf.Shutdown(result); }
@@ -122,6 +177,7 @@ internal static partial class Program
 
     private static async Task StartAsync(string? liveOrigin, bool stress, bool layoutOnly)
     {
+        if (liveOrigin == null && !layoutOnly) await CaptionChecksAsync();
         string root = Path.Combine(Path.GetTempPath(), "LovisPlayer-test-" + Guid.NewGuid().ToString("N"));
         var offline = liveOrigin == null ? new LibraryHandler() : null;
         if (layoutOnly || _captures != null) offline?.UseTitleArt();
@@ -312,11 +368,13 @@ internal static partial class Program
                 await SettingsStoreTests.RunAsync();
                 await AccountFlowTests.RunAsync();
                 await FolderTests.RunAsync();
+                await PikPakAsync();
                 await ThumbnailTests.RunAsync();
                 await ArtworkTests.RunAsync();
                 await PlayerAsync(services, root);
                 await InterruptedStreamTests.RunAsync();
                 await PlayerControlsTests.RunAsync();
+                await SubtitleTranslationAsync();
                 await TransportTests.RunAsync();
                 await ResizeTests.RunAsync();
                 await SmoothScrollTests.RunAsync();

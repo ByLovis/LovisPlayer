@@ -23,7 +23,7 @@ public partial class MainWindow
         bool compact = ActualWidth < 1070;
         // Reserve space for dragging and the page title even with labels in
         // the smallest window. The right-hand groups stay put as the rail moves.
-        double searchWidth = compact ? Math.Clamp(ActualWidth - 696, 156, 216) : 280;
+        double searchWidth = compact ? Math.Clamp(ActualWidth - 706, 146, 216) : 280;
         if (SearchBorder.Width != searchWidth)
         {
             SearchBorder.Width = searchWidth;

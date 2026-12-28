@@ -11,20 +11,31 @@ public sealed partial class MediaRelay
     // This store belongs to a single opaque registration, never to a URL, library or account.
     // Only committed bytes are published. A seek or an early handoff can safely read a snapshot
     // while the last cancellable write is in flight.
-    private sealed class MediaPrefix(string path, long length, bool ranges, HttpResponseMessage response) : IDisposable
+    private sealed class MediaPrefix(string path, MediaRange source, HttpResponseMessage response) : IDisposable
     {
         private long _written;
-        private readonly string? _etag = response.Headers.ETag?.ToString();
-        private readonly DateTimeOffset? _modified = response.Content.Headers.LastModified;
+        private readonly bool _ranges = response.StatusCode == HttpStatusCode.PartialContent;
         private readonly Microsoft.Win32.SafeHandles.SafeFileHandle _file = File.OpenHandle(
             Path.Combine(Path.GetTempPath(), $"LovisPlayer-{Guid.NewGuid():N}.tmp"), FileMode.CreateNew,
             FileAccess.ReadWrite, FileShare.None, FileOptions.Asynchronous | FileOptions.RandomAccess | FileOptions.DeleteOnClose);
 
-        public long Length { get; } = length;
+        public MediaRange Source { get; } = source;
+        internal DiskSource DiskSource { get; } = new(source,
+            response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream", Validator(response));
+        private volatile PlaybackDisk? _promoted;
+        public bool IsPromoted(Input input, PlaybackDisk? disk) =>
+            disk != null && _promoted == disk && input.Path == path;
+        public bool Promote(PlaybackDisk disk)
+        {
+            if (_invalid || _promoted != null || !disk.Adopt(_file, Available, Length)) return false;
+            _promoted = disk;
+            return true;
+        }
+        public long Length => Source.Total;
         public string Mime { get; } = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
         public long Written => Interlocked.Read(ref _written);
         private volatile bool _invalid;
-        public long Available => !_invalid && (ranges || Written == Length) ? Written : 0;
+        public long Available => !_invalid && (_ranges || Written == Length) ? Written : 0;
         public bool Invalidated => _invalid;
         public void Invalidate() => _invalid = true;
 
@@ -34,28 +45,38 @@ public sealed partial class MediaRelay
             Interlocked.Add(ref _written, block.Length);
         }
 
-        public ValueTask<int> ReadAsync(Memory<byte> block, long offset, CancellationToken ct) =>
-            RandomAccess.ReadAsync(_file, block, offset, ct);
-
-        public bool MatchesValidators(HttpResponseMessage other) =>
-            (_etag == null || other.Headers.ETag?.ToString() == _etag) &&
-            (_modified == null || other.Content.Headers.LastModified == _modified);
+        public ValueTask<int> ReadAsync(Memory<byte> block, long offset, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            // The same file may now be circular. Its old absolute file offsets
+            // must no longer be read directly, even by an in-flight probe.
+            return _promoted is { } disk ? ValueTask.FromResult(disk.Copy(offset, block.Span)) :
+                RandomAccess.ReadAsync(_file, block, offset, ct);
+        }
 
         public PrefixHit? Match(Input input)
         {
-            long available = Available;
-            if (input.Path != path || available == 0) return null;
+            if (input.Path != path || _invalid) return null;
+            var disk = _promoted;
+            long available = disk?.Written ?? Available;
+            if (available == 0 || disk is { Available: false }) return null;
             var range = input.Range?.Ranges.Single();
             long first = range?.From ?? 0, last = Length - 1;
             if (range is { From: null, To: long suffix }) first = Math.Max(0, Length - suffix);
             else if (range?.To is long end) last = Math.Min(last, end);
             if (first >= Length)
                 return available == Length ? new(this, input, first, last, available) : null;
+            // A promoted probe is independent of the playback cursor. Only
+            // serve fully committed hits here. The pump owns any continuation.
+            if (disk != null && !input.Head && (last >= available || !disk.Contains(first))) return null;
             if (first >= available && !input.Head) return null;
             return new(this, input, first, last, Math.Min(available, last + 1));
         }
 
-        public void Dispose() => _file.Dispose();
+        public void Dispose()
+        {
+            if (_promoted == null) _file.Dispose();
+        }
     }
 
     private sealed record PrefixHit(MediaPrefix Cache, Input Request, long First, long Last, long CachedEnd)
@@ -75,7 +96,7 @@ public sealed partial class MediaRelay
     /// </summary>
     public Task<long> PreloadAsync(string address, long budget, Func<bool>? defer = null, CancellationToken ct = default)
     {
-        if (budget is <= 0 or > 2L * 1024 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(budget));
+        if (budget is <= 0 or > VideoCachePolicy.MaxBytes) throw new ArgumentOutOfRangeException(nameof(budget));
         lock (_disposeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -90,36 +111,36 @@ public sealed partial class MediaRelay
         }
     }
 
-    private sealed record Segment(HttpResponseMessage Response, long Last, long Total) : IDisposable
+    private sealed record Segment(HttpResponseMessage Response, MediaRange Range) : IDisposable
     {
+        public long Last => Range.Last;
+        public long Total => Range.Total;
         public void Dispose() => Response.Dispose();
     }
 
     // Some file servers cap a valid 206 (for example, to 1 MiB). Keep requesting only the
     // missing bytes. Refuse tiny non-final slices to bound request amplification.
-    private async Task<Segment?> OpenRangeAsync(WebMedia file, MediaPrefix? cache, long from, long to, CancellationToken ct)
+    private Task<Segment?> OpenRangeAsync(WebMedia file, MediaPrefix? cache, long from, long to, CancellationToken ct) =>
+        OpenRangeAsync(_http, file, cache, from, to, ct);
+
+    private static async Task<Segment?> OpenRangeAsync(HttpClient http, WebMedia file, MediaPrefix? cache, long from,
+        long to, CancellationToken ct)
     {
         HttpResponseMessage? response = null;
         try
         {
-            var fetched = await OpenAsync(_http, file, false, new RangeHeaderValue(from, to), false, ct, speculative: true)
+            var fetched = await OpenAsync(http, file, false, new RangeHeaderValue(from, to), false, ct, speculative: true)
                 .ConfigureAwait(false);
             response = fetched.Response;
-            var headers = response.Content.Headers;
-            if (!fetched.Manifest && headers.ContentEncoding.All(e => e.Equals("identity", StringComparison.OrdinalIgnoreCase)))
+            if (!fetched.Manifest && MediaRange.Read(response) is { } range && range.First == from && range.Last <= to)
             {
                 if (response.StatusCode == HttpStatusCode.PartialContent &&
-                    headers.ContentRange is { From: long start, To: long end, Length: long total } range &&
-                    range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) && start == from && end <= to && end < total &&
-                    (end == to || end == total - 1 || end + 1 - start >= 64 * 1024) &&
-                    (headers.ContentLength is not long size || size == end + 1 - start) &&
-                    (cache == null || total == cache.Length && cache.MatchesValidators(response)))
-                    return new(response, end, total);
+                    (range.Last == to || range.Last == range.Total - 1 || range.Last + 1 - from >= 64 * 1024) &&
+                    (cache == null || cache.Source.Matches(range)))
+                    return new(response, range);
 
                 // A range-ignoring server is useful only when the entire file fits.
-                if (cache == null && from == 0 && response.StatusCode == HttpStatusCode.OK &&
-                    headers.ContentRange == null && headers.ContentLength is long length && length > 0 && length - 1 <= to)
-                    return new(response, length - 1, length);
+                if (cache == null && response.StatusCode == HttpStatusCode.OK) return new(response, range);
             }
         }
         catch (Exception e) when (!ct.IsCancellationRequested && e is IOException or HttpRequestException or NotSupportedException) { }
@@ -164,7 +185,11 @@ public sealed partial class MediaRelay
                 if (prefix == null)
                 {
                     target = Math.Min(budget, part.Total);
-                    prefix = new MediaPrefix(path, part.Total, part.Response.StatusCode == HttpStatusCode.PartialContent, part.Response);
+                    // Speculative downloads must leave room for other applications.
+                    // Do this on the worker, once the actual object size is known.
+                    var drive = new DriveInfo(Path.GetPathRoot(Path.GetTempPath())!);
+                    if (drive.AvailableFreeSpace < target + 512L * 1024 * 1024) return 0;
+                    prefix = new MediaPrefix(path, part.Range, part.Response);
                     Volatile.Write(ref _prefix, prefix);
                 }
                 using var source = await part.Response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -182,7 +207,8 @@ public sealed partial class MediaRelay
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private async Task ForwardTailAsync(WebMedia file, PrefixHit hit, Segment? first, NetworkStream stream, CancellationTokenSource deadline)
+    private async Task ForwardTailAsync(WebMedia file, PrefixHit hit, Segment? first, NetworkStream stream,
+        CancellationTokenSource deadline, FileEntry entry)
     {
         long offset = hit.CachedEnd;
         while (offset <= hit.Last)
@@ -192,13 +218,20 @@ public sealed partial class MediaRelay
                 ? await OpenRangeAsync(file, hit.Cache, offset, hit.Last, deadline.Token).ConfigureAwait(false) : null;
             var part = first ?? next;
             first = null;
-            if (part == null || !await ForwardBodyAsync(part.Response, stream, false, deadline, part.Last + 1 - offset)
-                .ConfigureAwait(false)) return;
+            if (part == null) return;
+            if ((entry.Threads > 1 || entry.Capture?.Disk != null) && part.Last == hit.Last)
+            {
+                await ForwardPlaybackAsync(entry, part.Response, part.Range, stream, deadline).ConfigureAwait(false);
+                return;
+            }
+            if (!await ForwardBodyAsync(part.Response, new(this, stream), false, deadline, entry.Capture, part.Range,
+                part.Last + 1 - offset).ConfigureAwait(false)) return;
             offset = part.Last + 1;
         }
     }
 
-    private async Task ServePrefixAsync(PrefixHit hit, NetworkStream stream, CancellationTokenSource deadline)
+    private async Task ServePrefixAsync(PrefixHit hit, NetworkStream stream, CancellationTokenSource deadline,
+        PlaybackCapture? capture)
     {
         if (hit.First > hit.Last)
         {
@@ -225,6 +258,7 @@ public sealed partial class MediaRelay
                 if (read == 0) throw new EndOfStreamException();
                 await stream.WriteAsync(buffer.AsMemory(0, read), deadline.Token).ConfigureAwait(false);
                 Interlocked.Add(ref _bytes, read);
+                capture?.Store(hit.Cache.Source, offset, buffer.AsSpan(0, read));
                 offset += read;
             }
         }

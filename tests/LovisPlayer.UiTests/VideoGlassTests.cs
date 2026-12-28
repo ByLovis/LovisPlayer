@@ -31,26 +31,32 @@ internal static class VideoGlassTests
             await CheckAsync(app, clip, root.FullName, captures);
             if (captures != null)
             {
-                string panorama = Path.Combine(root.FullName, "Horizon.png");
-                using (var source = Application.GetResourceStream(new Uri("pack://application:,,,/LovisPlayer;component/Assets/Horizon.png")).Stream)
-                using (var image = File.Create(panorama)) source.CopyTo(image);
-                // --capture alone needs ffmpeg. Give the artwork a real seekable
-                // timeline, so the preview also exercises duration and the rail.
-                string movie = Path.Combine(root.FullName, "Horizon.mp4");
-                using var encoder = Process.Start(new ProcessStartInfo("ffmpeg.exe")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    ArgumentList = { "-nostdin", "-loglevel", "error", "-n", "-loop", "1", "-framerate", "24",
-                        "-i", panorama, "-vf", "crop=1800:736:334:0", "-an", "-t", "8", "-c:v", "libx264",
-                        "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", movie }
-                }) ?? throw new InvalidOperationException("Cannot start ffmpeg to make a silent preview.");
-                await encoder.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                if (encoder.ExitCode != 0) throw new InvalidOperationException("Cannot encode the test panorama.");
+                string movie = await PreviewMovieAsync(root.FullName);
                 await CheckAsync(app, movie, root.FullName, captures, artwork: true);
             }
         }
         finally { root.Delete(true); }
+    }
+
+    internal static async Task<string> PreviewMovieAsync(string folder, string crop = "crop=1800:736:334:0")
+    {
+        string panorama = Path.Combine(folder, "Horizon.png");
+        using (var source = Application.GetResourceStream(new Uri("pack://application:,,,/LovisPlayer;component/Assets/Horizon.png")).Stream)
+        using (var image = File.Create(panorama)) source.CopyTo(image);
+        // --capture alone needs ffmpeg. Give the artwork a real seekable
+        // timeline, so the preview also exercises duration and the rail.
+        string movie = Path.Combine(folder, "Horizon.mp4");
+        using var encoder = Process.Start(new ProcessStartInfo("ffmpeg.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            ArgumentList = { "-nostdin", "-loglevel", "error", "-n", "-loop", "1", "-framerate", "24",
+                "-i", panorama, "-vf", crop, "-an", "-t", "8", "-c:v", "libx264",
+                "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", movie }
+        }) ?? throw new InvalidOperationException("Cannot start ffmpeg to make a silent preview.");
+        await encoder.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        if (encoder.ExitCode != 0) throw new InvalidOperationException("Cannot encode the test panorama.");
+        return movie;
     }
 
     private static void CheckBudget()
@@ -241,8 +247,9 @@ internal static class VideoGlassTests
             ui.BadgeSlot.MaxHeight = 20;
             ui.BadgeSlot.Margin = new(0, 245, 76, 0);
             panel.Children.Clear();
-            var video = new GlassBorder { Kind = GlassKind.Badge, Width = 177, Height = 40, CornerRadius = new(6) };
-            var audio = new GlassBorder { Kind = GlassKind.Badge, Width = 175, Height = 40, CornerRadius = new(6), Margin = new(16, 0, 0, 0) };
+            // Deliberately use two different corners to catch a hardcoded badge radius.
+            var video = new GlassBorder { Kind = GlassKind.Badge, Width = 177, Height = 40, CornerRadius = Corners.SmallRadius };
+            var audio = new GlassBorder { Kind = GlassKind.Badge, Width = 175, Height = 40, CornerRadius = Corners.ControlRadius, Margin = new(16, 0, 0, 0) };
             panel.Children.Add(video);
             panel.Children.Add(audio);
             // Hold the badges independently of the normal three-second timeout.
@@ -254,13 +261,18 @@ internal static class VideoGlassTests
             var transform = panel.TransformToAncestor(ui.LayerRoot);
             double scale = transform.Transform(new Point(0, 1)).Y - transform.Transform(default).Y;
             double expected = scale * VisualTreeHelper.GetDpi(ui).DpiScaleY;
-            const string key = "lv_badge_scale=";
-            var option = (await engine.GetAsync("glsl-shader-opts") ?? "").Split(',').Select(s => s.Trim())
-                .FirstOrDefault(s => s.StartsWith(key, StringComparison.Ordinal));
-            if (scale is <= 0 or >= .8 || option == null ||
-                !double.TryParse(option.AsSpan(key.Length), CultureInfo.InvariantCulture, out double actual) ||
-                Math.Abs(actual - expected) > .0001)
-                throw new InvalidOperationException($"Scaled badge DPI mismatch: {option}, expected {expected:F4}.");
+            var options = (await engine.GetAsync("glsl-shader-opts") ?? "").Split(',', StringSplitOptions.TrimEntries);
+            double Parameter(string key)
+            {
+                var option = options.FirstOrDefault(s => s.StartsWith(key, StringComparison.Ordinal));
+                if (option == null || !double.TryParse(option.AsSpan(key.Length), CultureInfo.InvariantCulture, out double value))
+                    throw new InvalidOperationException($"Missing video glass parameter {key}.");
+                return value;
+            }
+            if (scale is <= 0 or >= .8 || Math.Abs(Parameter("lv_badge_scale=") - expected) > .0001)
+                throw new InvalidOperationException($"Scaled badge DPI mismatch, expected {expected:F4}.");
+            if (Parameter("lv_r12=") != video.CornerRadius.TopLeft || Parameter("lv_r13=") != audio.CornerRadius.TopLeft)
+                throw new InvalidOperationException("Scaled badge lens radii diverged from their WPF surfaces.");
             if (CheckRegions(plain, frame, ui, "scaled badges", video, audio).Contains(0))
                 throw new InvalidOperationException("A scaled format badge did not refract the reference chart.");
         }
@@ -309,7 +321,7 @@ internal static class VideoGlassTests
         return changed;
     }
 
-    private static void SavePreview(BitmapSource picture, PlayerOverlay ui, string folder, string name)
+    internal static void SavePreview(BitmapSource picture, PlayerOverlay ui, string folder, string name)
     {
         var bitmap = new RenderTargetBitmap((int)ui.ActualWidth, (int)ui.ActualHeight, 96, 96, PixelFormats.Pbgra32);
         var layer = new DrawingVisual();

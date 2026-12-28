@@ -182,7 +182,7 @@ internal sealed class FeaturedCarousel : Grid
             targets.Children.Add(select);
         }
         row.Children.Add(next);
-        var strip = _strip = new LiquidGlass { Radius = 10 };
+        var strip = _strip = new LiquidGlass { Radius = Corners.Panel };
         strip.Children.Add(row.Space(4, 4, 4, 4));
         strip.HorizontalAlignment = HorizontalAlignment.Right;
         strip.VerticalAlignment = VerticalAlignment.Bottom;

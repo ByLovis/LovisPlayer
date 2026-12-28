@@ -23,14 +23,14 @@ public sealed partial class EmbyClient
         PrepareAsync(item, version, MediaVersionPreference.ServerOrder, ct);
 
     public async Task<PlaybackTicket> PrepareAsync(MediaItem item, string? version, MediaVersionPreference preference,
-        CancellationToken ct, StreamSelection streams = default)
+        CancellationToken ct, StreamSelection streams = default, MediaVersionChoice? remembered = null)
     {
         if (_fn != null) return await _fn.PrepareAsync(item, ct).ConfigureAwait(false);
         // Only a user-selected ID is binding. The server may add, remove or deny
         // other versions between fetching item metadata and negotiating playback.
         string? requested = version;
         if (requested == null && item.MediaSources is { Length: > 1 } choices)
-            requested = MediaVersions.Preferred(choices, preference, item.Seconds)?.Id;
+            requested = MediaVersions.Preferred(item, choices, preference, remembered)?.Id;
         var profile = new
         {
             Name = "LovisPlayer",
@@ -94,7 +94,7 @@ public sealed partial class EmbyClient
         var sources = info.MediaSources ?? [];
         var selected = requested == null ? null : sources.FirstOrDefault(s => s?.Id == requested);
         if (version == null && !Usable(selected))
-            selected = MediaVersions.Preferred(sources, preference, item.Seconds, negotiated: true) ??
+            selected = MediaVersions.Preferred(item, sources, preference, remembered, negotiated: true) ??
                 sources.FirstOrDefault(Usable) ?? sources.FirstOrDefault(s => s != null);
         var source = selected ?? throw new ServiceException("未找到可用的媒体版本。");
         var session = !string.IsNullOrEmpty(info.PlaySessionId) ? info.PlaySessionId : Guid.NewGuid().ToString("N");
@@ -152,6 +152,17 @@ public sealed partial class EmbyClient
             catch (Exception error) when (error is InvalidDataException or UriFormatException) { }
         }
         return new PlaybackTicket(item.Id, source, session, media, subtitles, transcode) { Audio = audio };
+    }
+
+    // Ask Emby to extract just this stream. Never download the whole video again for translation.
+    public WebMedia SubtitleStream(PlaybackTicket ticket, int index)
+    {
+        if (index < 0 || ticket.Transcoding || string.IsNullOrWhiteSpace(ticket.Source.Id))
+            throw new InvalidDataException("此版本无法单独提取字幕，请选择外挂文字字幕。");
+        var track = ticket.Source.MediaStreams?.FirstOrDefault(t => t is { Type: "Subtitle" } && t.Index == index);
+        if (track is { DeliveryMethod: "External", DeliveryUrl.Length: > 0 }) return PlaybackMedia(Resolve(track.DeliveryUrl));
+        return PlaybackMedia(new Uri(_root,
+            $"Videos/{E(ticket.ItemId)}/{E(ticket.Source.Id)}/Subtitles/{index}/Stream.srt"));
     }
 
     // The API sometimes returns /emby/... and sometimes /Videos/... behind a reverse proxy.

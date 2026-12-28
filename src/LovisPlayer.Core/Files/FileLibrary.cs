@@ -12,7 +12,9 @@ public sealed class LibraryEntry
     public bool IsFolder { get; init; }
     public bool IsPlaylist { get; init; }
     public bool IsDisc { get; init; }
-    public bool IsPlayable => !IsFolder && !IsPlaylist;
+    public bool IsImage { get; init; }
+    public bool IsVideo { get; init; }
+    public bool IsPlayable => !IsFolder && !IsPlaylist && !IsImage;
     public long? Size { get; init; }
     public DateTimeOffset? Modified { get; init; }
     public string? Poster { get; init; }
@@ -27,16 +29,21 @@ public sealed class FileResource(string address, IReadOnlyDictionary<string, str
 {
     public string Address { get; } = address;
     public IReadOnlyDictionary<string, string> Headers { get; } = headers ?? ReadOnlyDictionary<string, string>.Empty;
+    internal Func<CancellationToken, Task<Uri>>? Renew { get; init; }
+    public bool Transcoded { get; init; }
+    public bool RequiresRelay => Renew != null || Headers.Count != 0;
 }
 
 /// <summary>One level at a time. No recursive scan and no per-video network calls while browsing.</summary>
-public sealed class FileLibrary(HttpClient? http = null)
+public sealed partial class FileLibrary(HttpClient? http = null, Func<LibrarySource, Task>? credentialsChanged = null)
 {
     private static readonly HttpClient Shared = Endpoints.Client();
     private readonly HttpClient _http = http ?? Shared;
-    private static readonly FrozenSet<string> Media = Extensions(
-        "3g2 3gp 3gpp 3dv amv asf avi av1 avs bdav divx dv f4v flv h264 h265 hevc iso ivf m1v m2p m2t m2ts m2v " +
-        "m4v mk3d mkv mov mp4 mpe mpeg mpg mpv mts mxf ogm ogv qt rm rmvb ts vob webm wmv wtv m3u8 mpd strm " +
+    private const string VideoFiles =
+        "3g2 3gp 3gpp 3dv amv asf avi av1 bdav divx dv f4v flv h264 h265 hevc ivf m1v m2p m2t m2ts m2v " +
+        "m4v mk3d mkv mov mp4 mpe mpeg mpg mpv mts mxf ogm ogv qt rm rmvb ts vob webm wmv wtv";
+    private static readonly FrozenSet<string> Videos = Extensions(VideoFiles);
+    private static readonly FrozenSet<string> Media = Extensions(VideoFiles + " avs iso m3u8 mpd strm " +
         "aac ac3 aiff alac ape dts eac3 flac m4a mka mp2 mp3 oga ogg opus wav wma");
     private static readonly FrozenSet<string> Subs = Extensions("srt ass ssa vtt sub idx sup smi sami ttml dfxp lrc mpl usf");
 
@@ -44,6 +51,7 @@ public sealed class FileLibrary(HttpClient? http = null)
         names.Split(' ').Select(x => "." + x).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsMedia(string path) => Media.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Extension(path));
+    public static bool IsVideoFile(string path) => Videos.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Extension(path));
     public static bool IsSubtitle(string path) => Subs.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Extension(path));
     // Both extensions can contain an ordinary playlist or an HLS manifest.
     // Reading the contents is deferred until the user opens the item.
@@ -71,6 +79,9 @@ public sealed class FileLibrary(HttpClient? http = null)
         return end > 0 ? path[..end] : "/";
     }
 
+    public static string DisplayPath(LibrarySource? source, string path) =>
+        source?.Kind == SourceKind.PikPak ? PikPakSession.DisplayPath(path) : path;
+
     public async Task<IReadOnlyList<LibraryEntry>> BrowseAsync(
         LibrarySource source, string path = "/", CancellationToken ct = default, bool refresh = false)
     {
@@ -79,7 +90,7 @@ public sealed class FileLibrary(HttpClient? http = null)
             return await Playlist.LoadAsync(_http, source, null, null, ct).ConfigureAwait(false);
 
         path = LibraryPath.Normalize(path);
-        if (IsPlaylist(path))
+        if (source.Kind != SourceKind.PikPak && IsPlaylist(path))
         {
             var target = await ResolveAsync(source, path, ct).ConfigureAwait(false);
             return await Playlist.LoadAsync(_http, source, target, path, ct).ConfigureAwait(false);
@@ -92,6 +103,7 @@ public sealed class FileLibrary(HttpClient? http = null)
         {
             SourceKind.WebDav => await WebDav.ListAsync(_http, source, path, ct).ConfigureAwait(false),
             SourceKind.OpenList => await OpenList.ListAsync(_http, source, path, refresh, ct).ConfigureAwait(false),
+            SourceKind.PikPak => await Drive(source).ListAsync(path, ct).ConfigureAwait(false),
             _ => throw new NotSupportedException("该来源不支持文件浏览。")
         };
         return await Task.Run(() => FileCatalog.Build(source, path, files, ct), ct).ConfigureAwait(false);
@@ -100,6 +112,8 @@ public sealed class FileLibrary(HttpClient? http = null)
     public async Task<FileResource> ResolveAsync(LibrarySource source, string path, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        if (source.Kind == SourceKind.PikPak)
+            return await Drive(source).ResolveAsync(LibraryPath.Normalize(path), ct).ConfigureAwait(false);
         // Absolute stream URLs from playlist entries never inherit server credentials.
         FileResource resource;
         if (IsStream(path)) resource = new FileResource(new Uri(path).AbsoluteUri);

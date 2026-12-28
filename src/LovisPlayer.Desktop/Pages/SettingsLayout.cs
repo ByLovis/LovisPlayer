@@ -103,7 +103,7 @@ public partial class MainWindow
         var clear = Symbol(Glyph.Close, "清除设置查找", () => { field.Clear(); field.Focus(); }, 12);
         clear.HorizontalAlignment = HorizontalAlignment.Right;
         clear.Visibility = Visibility.Collapsed;
-        var box = new LiquidGlass { Kind = GlassKind.Inset, Width = 232, Height = 36 };
+        var box = new LiquidGlass { Kind = GlassKind.Inset, Radius = Corners.Control, Width = 232, Height = 36 };
         box.Children.Add(field);
         box.Children.Add(icon.Space(left: 12));
         box.Children.Add(hint.Space(left: 40));

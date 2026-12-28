@@ -1,14 +1,15 @@
 namespace LovisPlayer.Desktop.Controls;
 
 /// <summary>The same HUD footprint drives the WPF and independent comment planes.</summary>
-internal readonly record struct DanmakuCutouts(Rect Drawer, Rect Badge, double BadgeRadius)
+internal readonly record struct DanmakuCutouts(Rect Drawer, Rect Badge, double BadgeRadius, double DrawerRadius = Corners.Panel)
 {
     public Geometry? Clip(Size viewport)
     {
         if (Drawer.IsEmpty && Badge.IsEmpty) return null;
         Geometry area = new RectangleGeometry(new Rect(viewport));
         if (!Drawer.IsEmpty)
-            area = new CombinedGeometry(GeometryCombineMode.Exclude, area, new RectangleGeometry(Drawer));
+            area = new CombinedGeometry(GeometryCombineMode.Exclude, area,
+                new RectangleGeometry(Drawer, DrawerRadius, DrawerRadius));
         if (!Badge.IsEmpty)
             area = new CombinedGeometry(GeometryCombineMode.Exclude, area,
                 new RectangleGeometry(Badge, BadgeRadius, BadgeRadius));
@@ -25,12 +26,10 @@ internal readonly record struct DanmakuCutouts(Rect Drawer, Rect Badge, double B
         {
             new(0, 0, Math.Ceiling(viewport.Width * dpi), Math.Ceiling(viewport.Height * dpi))
         };
-        if (!Drawer.IsEmpty)
-            Cut(areas, new(new Point(Math.Floor(Drawer.Left * dpi), Math.Floor(Drawer.Top * dpi)),
-                new Point(Math.Ceiling(Drawer.Right * dpi), Math.Ceiling(Drawer.Bottom * dpi))), 0);
-        if (!Badge.IsEmpty)
-            Cut(areas, new(new Point(Math.Round(Badge.Left * dpi), Math.Round(Badge.Top * dpi)),
-                new Point(Math.Round(Badge.Right * dpi), Math.Round(Badge.Bottom * dpi))), BadgeRadius * dpi);
+        Rect Pixels(Rect pane) => new(new Point(Math.Round(pane.Left * dpi), Math.Round(pane.Top * dpi)),
+            new Point(Math.Round(pane.Right * dpi), Math.Round(pane.Bottom * dpi)));
+        if (!Drawer.IsEmpty) Cut(areas, Pixels(Drawer), DrawerRadius * dpi);
+        if (!Badge.IsEmpty) Cut(areas, Pixels(Badge), BadgeRadius * dpi);
         return areas;
     }
 
@@ -51,7 +50,7 @@ internal readonly record struct DanmakuCutouts(Rect Drawer, Rect Badge, double B
         }
     }
 
-    // Restore only the tiny wedges *outside* the rounded badge. Sample at
+    // Restore only the tiny wedges *outside* each rounded pane. Sample at
     // physical pixel centers and coalesce adjacent rows with the same extent.
     // The resulting clips share existing glyph textures and their linear clock.
     private static void RestoreCorners(List<Rect> areas, Rect hole, Rect cut, double radius)

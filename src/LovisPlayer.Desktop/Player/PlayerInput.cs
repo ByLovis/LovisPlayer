@@ -113,15 +113,16 @@ internal sealed partial class PlayerWindow
 
     private void OpenStream(bool append)
     {
-        if (Prompt(() => MediaPicker.Stream(_ui, append)) is { } link) OpenAdditional([link], append);
+        if (Prompt(() => MediaPicker.Stream(_ui, _app.Settings.KeepHistory, append)) is { } link)
+            OpenAdditional([link.Address], append, link.Remember);
     }
 
-    internal void OpenAdditional(IEnumerable<string> paths, bool append = false)
+    internal void OpenAdditional(IEnumerable<string> paths, bool append = false, bool rememberStream = false)
     {
         Run(async () =>
         {
             _openingMedia++;
-            try { await ImportAsync(paths, append); }
+            try { await ImportAsync(paths, append, rememberStream); }
             finally
             {
                 _openingMedia--;
@@ -130,13 +131,13 @@ internal sealed partial class PlayerWindow
         });
     }
 
-    private async Task ImportAsync(IEnumerable<string> paths, bool append)
+    private async Task ImportAsync(IEnumerable<string> paths, bool append, bool rememberStream)
     {
         // A failed item's cancellation token is already signalled. Allow a fresh open
         // from the error screen while still rejecting a late result after a switch.
         var original = _itemLife;
         var lifetime = _error ? CancellationToken.None : original?.Token ?? CancellationToken.None;
-        var request = await OpenRequest.ParseAsync(paths, lifetime);
+        var request = await OpenRequest.ParseAsync(paths, lifetime, rememberStream);
         while (_prompt is { } prompt) await prompt.Task.WaitAsync(lifetime);
         lifetime.ThrowIfCancellationRequested();
         if (_closing || !ReferenceEquals(original, _itemLife)) return;
@@ -176,7 +177,7 @@ internal sealed partial class PlayerWindow
         switch (key)
         {
             case Key.O when Keyboard.Modifiers == ModifierKeys.Control: OpenFiles(false); break;
-            case Key.L when Keyboard.Modifiers == ModifierKeys.Control: OpenStream(false); break;
+            case Key.L or Key.U when Keyboard.Modifiers == ModifierKeys.Control: OpenStream(false); break;
             case Key.Escape:
                 if (_pinned) SetPinned(false);
                 else if (_panel != null) ClosePanel();
@@ -271,6 +272,7 @@ internal sealed partial class PlayerWindow
         var state = State;
         _session?.TrackSeek(seconds, state.RestartCount, manual);
         var request = _pendingSeek = new PendingSeek(seconds, Now, state.Position, state.RestartCount);
+        _app.Log.Write(DiagnosticEvent.PlaybackSeek, state.LoadId, position: seconds);
         _updating = true;
         try { ShowPosition(seconds); }
         finally { _updating = false; }
@@ -425,8 +427,20 @@ internal sealed partial class PlayerWindow
         _ui.Marks.Update(_chapters.Chapters, _duration, skips?.Intro, skips?.Credits);
     }
 
+    private Task ApplyPairPositionAsync(int value) =>
+        Engine.SetAsync("file-local-options/secondary-sub-pos", Number(value));
+
     private void SetSubtitlePosition(bool secondary, int requested)
     {
+        if (BilingualMode)
+        {
+            int value = Math.Clamp(requested, 40, 100);
+            if (value == _pairPosition) return;
+            _pairPosition = value;
+            if (TranslationActive) Run(() => ApplyPairPositionAsync(value));
+            if (_primaryPlacement != null) _primaryPlacement.Value = value;
+            return;
+        }
         int position = Math.Clamp(requested, 0, 100);
         int current = secondary ? Settings.SecondarySubtitlePosition : Settings.SubtitlePosition;
         if (position != current)
@@ -443,6 +457,12 @@ internal sealed partial class PlayerWindow
     {
         bool secondary = modifiers == (ModifierKeys.Control | ModifierKeys.Shift);
         if (key is not (Key.Up or Key.Down) || (!secondary && modifiers != ModifierKeys.Control)) return false;
+        if (BilingualMode)
+        {
+            SetSubtitlePosition(false, _pairPosition + (key == Key.Up ? -1 : 1));
+            Message($"双语字幕位置  {_pairPosition}%");
+            return true;
+        }
         int current = secondary ? Settings.SecondarySubtitlePosition : Settings.SubtitlePosition;
         SetSubtitlePosition(secondary, current + (key == Key.Up ? -1 : 1));
         Message(secondary ? $"第二字幕位置  {Settings.SecondarySubtitlePosition}%" : $"主字幕位置  {Settings.SubtitlePosition}%");
@@ -463,7 +483,8 @@ internal sealed partial class PlayerWindow
         else Settings.Subtitles = enabled;
         if (_subtitleToggle != null) _subtitleToggle.IsChecked = enabled;
         string visibility = enabled ? "yes" : "no";
-        string prefix = _session?.Item.Streams.SubtitleIndex != null ? "file-local-options/" : "";
+        string prefix = _session?.LocalSubtitleVisibility == true ? "file-local-options/" : "";
+        if (TranslationActive) return Engine.SetAsync(prefix + "secondary-sub-visibility", visibility);
         return Task.WhenAll(Engine.SetAsync(prefix + "sub-visibility", visibility),
             Engine.SetAsync(prefix + "secondary-sub-visibility", visibility));
     }

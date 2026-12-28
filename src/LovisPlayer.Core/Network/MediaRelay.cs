@@ -8,6 +8,14 @@ using System.Text.RegularExpressions;
 
 namespace LovisPlayer.Core;
 
+/// <summary>Latest upstream status for a single registered resource. A relay failure uses 502 or 504.</summary>
+public sealed class RelayResponseInfo
+{
+    private int _status;
+    public int? Status => Volatile.Read(ref _status) is > 0 and var code ? code : null;
+    internal void Record(int status) => Volatile.Write(ref _status, status);
+}
+
 /// <summary>
 /// Short-lived, IPv4 loopback-only media bridge. mpv gets an opaque URL, never the account's
 /// HTTP headers. Only registered resource paths are accepted. No directory or forward proxy.
@@ -21,7 +29,8 @@ public sealed partial class MediaRelay : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _connections = new(16);
     // Root registrations remain valid for the session. Only derived playlist entries can be evicted.
-    private readonly record struct FileEntry(WebMedia Source, bool Subtitle);
+    private readonly record struct FileEntry(WebMedia Source, bool Subtitle, RenewableLink? Link = null,
+        RelayResponseInfo? Response = null, PlaybackCapture? Capture = null, int Threads = 1, DiskRequest? Request = null);
     private readonly Dictionary<string, FileEntry> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<LinkKey, LinkedListNode<LinkEntry>> _derived = [];
     private readonly LinkedList<LinkEntry> _recent = new();
@@ -71,7 +80,30 @@ public sealed partial class MediaRelay : IAsyncDisposable
         _loop = ListenAsync(_stop.Token);
     }
 
-    public string Register(WebMedia file, string? extension = null, bool subtitle = false)
+    public string Register(WebMedia file, string? extension = null, bool subtitle = false, RelayResponseInfo? response = null,
+        PlaybackBytes? playbackBytes = null, int playbackThreads = 1)
+        => Register(file, extension, subtitle, null, response, playbackBytes, playbackThreads);
+
+    // Each extraction owns its status and transient route. An auxiliary seek must not change
+    // the active video's error or keep old registrations alive for an entire movie.
+    public async Task<T> ReadTrackAsync<T>(WebMedia file, string? extension, RelayResponseInfo? response,
+        Func<string, Task<T>> read)
+    {
+        string address = Register(file, extension, subtitle: true, response: response);
+        try { return await read(address).ConfigureAwait(false); }
+        finally
+        {
+            lock (_files) _files.Remove(new Uri(address).AbsolutePath);
+        }
+    }
+
+    public string RegisterFile(FileResource resource, string? extension = null, bool subtitle = false, RelayResponseInfo? response = null,
+        PlaybackBytes? playbackBytes = null, int playbackThreads = 1)
+        => Register(new WebMedia(new Uri(resource.Address), resource.Headers), extension, subtitle, resource.Renew,
+            response, playbackBytes, resource.Transcoded ? 1 : playbackThreads);
+
+    private string Register(WebMedia file, string? extension, bool subtitle, Func<CancellationToken, Task<Uri>>? renew,
+        RelayResponseInfo? response, PlaybackBytes? playbackBytes, int playbackThreads)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!Endpoints.IsWeb(file.Address) || file.Address.UserInfo.Length > 0)
@@ -79,8 +111,34 @@ public sealed partial class MediaRelay : IAsyncDisposable
         // Copy each header set once. Equal URLs belonging to distinct sign-ins must never share a mapping.
         var headers = new Dictionary<string, string>(file.Headers, StringComparer.OrdinalIgnoreCase);
         var snapshot = new WebMedia(SourceLinks.WithoutEmbyToken(file.Address, headers), headers);
+        var link = renew == null ? null : new RenewableLink(snapshot, renew);
+        // Each capture is scoped to the explicitly registered main file. A separate
+        // extraction of the same URL and derived HLS resources never inherit it.
+        var capture = !subtitle && playbackBytes != null ? new PlaybackCapture(playbackBytes) : null;
+        int threads = subtitle ? 1 : Math.Clamp(playbackThreads, 1, LibrarySource.MaxPlaybackThreads);
         lock (_files)
-            return $"http://{_authority}{AddFile(new(snapshot, subtitle), extension)}";
+            return $"http://{_authority}{AddFile(new(snapshot, subtitle, link, response, capture, threads), extension)}";
+    }
+
+    // The player keeps its loopback URL and byte offset even when the signed upstream link expires.
+    private sealed class RenewableLink(WebMedia initial, Func<CancellationToken, Task<Uri>> renew)
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+        private volatile WebMedia _current = initial;
+        public WebMedia Current => _current;
+
+        public async Task<WebMedia> RenewAsync(WebMedia rejected, CancellationToken ct)
+        {
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_current != rejected) return _current;
+                var uri = await renew(ct).ConfigureAwait(false);
+                SourceLinks.CheckRedirect(rejected.Address, uri, rejected.Address, rejected.Headers);
+                return _current = new WebMedia(uri);
+            }
+            finally { _gate.Release(); }
+        }
     }
 
     private string AddFile(FileEntry entry, string? extension)
@@ -143,7 +201,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 await _connections.WaitAsync(ct).ConfigureAwait(false);
                 TcpClient client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 int id = Interlocked.Increment(ref _nextId);
-                var task = ServeAsync(client, ct);
+                var task = ServeAsync(client, id, ct);
                 _clients.TryAdd(id, task);
                 _ = task.ContinueWith(t =>
                 {
@@ -154,26 +212,53 @@ public sealed partial class MediaRelay : IAsyncDisposable
         catch (Exception ex) when (ct.IsCancellationRequested && ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
     }
 
-    private async Task ServeAsync(TcpClient client, CancellationToken stop)
+    private async Task ServeAsync(TcpClient client, int id, CancellationToken stop)
     {
         using (client)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop))
         {
-            bool sent = false;
-            Task? disconnect = null;
+            bool sent = false, subtitle = false;
+            RelayResponseInfo? info = null;
+            Task<bool>? disconnect = null;
+            DiskRequest? request = null;
             try
             {
                 var stream = client.GetStream();
                 client.NoDelay = true;
                 deadline.CancelAfter(TimeSpan.FromSeconds(8));
                 var input = await ReadRequestAsync(stream, deadline.Token).ConfigureAwait(false);
-                if (input == null || Find(input.Path) is not { Source: var file, Subtitle: var subtitle })
+                if (input == null || Find(input.Path) is not { Source: var file, Link: var link } entry)
                 {
                     await FailAsync(stream, 404, deadline.Token).ConfigureAwait(false);
                     return;
                 }
+                subtitle = entry.Subtitle;
+                info = entry.Response;
                 deadline.CancelAfter(TimeSpan.FromSeconds(30));
                 disconnect = WatchDisconnectAsync(stream, deadline);
+                if (link != null) file = link.Current;
+                if (!input.Head && entry.Capture is { Disk: not null } owner)
+                {
+                    request = new(id, input.Range?.Ranges.Single()?.To == null, deadline);
+                    entry = entry with { Request = request };
+                    if (await TryCachedAsync(owner, input, request).ConfigureAwait(false) is { } cached)
+                    {
+                        sent = true;
+                        try { await ServeCachedAsync(entry, input, cached, stream, deadline).ConfigureAwait(false); }
+                        finally { owner.ReleaseWriter(); }
+                        return;
+                    }
+                }
+                var promoted = Volatile.Read(ref _prefix);
+                if (promoted?.IsPromoted(input, entry.Capture?.Disk) != true) promoted = null;
+                if (promoted is { Invalidated: true })
+                {
+                    // This preloaded registration is no longer usable. Let the
+                    // player request one fresh ticket instead of retrying it.
+                    sent = true;
+                    await FailAsync(stream, 410, deadline.Token).ConfigureAwait(false);
+                    return;
+                }
                 if (!subtitle && Volatile.Read(ref _prefix) is { } prefix && prefix.Match(input) is { } hit)
                 {
                     // Large hits can start playback before the first upstream byte. Defer the
@@ -186,19 +271,31 @@ public sealed partial class MediaRelay : IAsyncDisposable
                     if (!checkFirst || first != null)
                     {
                         sent = true;
-                        await ServePrefixAsync(hit, stream, deadline).ConfigureAwait(false);
+                        await ServePrefixAsync(hit, stream, deadline, entry.Capture).ConfigureAwait(false);
                         if (hit.NeedsTail)
-                            await ForwardTailAsync(file, hit, first, stream, deadline).ConfigureAwait(false);
+                            await ForwardTailAsync(file, hit, first, stream, deadline, entry).ConfigureAwait(false);
                         return;
                     }
                 }
                 var fetched = await OpenAsync(_http, file, input.Head, input.Range, IsPlaylist(input.Path, ""), deadline.Token)
                     .ConfigureAwait(false);
+                if (link != null && fetched.Response.StatusCode is HttpStatusCode.Unauthorized or
+                    HttpStatusCode.Forbidden or HttpStatusCode.Gone)
+                {
+                    fetched.Response.Dispose();
+                    file = await link.RenewAsync(file, deadline.Token).ConfigureAwait(false);
+                    fetched = await OpenAsync(_http, file, input.Head, input.Range, IsPlaylist(input.Path, ""), deadline.Token)
+                        .ConfigureAwait(false);
+                }
                 using var response = fetched.Response;
                 int code = (int)response.StatusCode;
+                info?.Record(code);
                 if (!response.IsSuccessStatusCode)
                 {
-                    Volatile.Write(ref _lastError, code);
+                    // A seek can skip over the promoted prefix entirely.
+                    if (!input.Head && code is 401 or 403 or 404 or 410) promoted?.Invalidate();
+                    if (!subtitle) Volatile.Write(ref _lastError, code);
+                    sent = true;
                     await FailAsync(stream, code, deadline.Token, response.Content.Headers.ContentRange).ConfigureAwait(false);
                     return;
                 }
@@ -234,15 +331,23 @@ public sealed partial class MediaRelay : IAsyncDisposable
                     Interlocked.Add(ref _bytes, manifest.Length);
                     return;
                 }
-                await ForwardBodyAsync(response, stream, subtitle, deadline).ConfigureAwait(false);
+                var range = entry.Capture == null && entry.Threads == 1
+                    ? null : MediaRange.Read(response, input.Range?.Ranges.Single());
+                await ForwardPlaybackAsync(entry, response, range, stream, deadline).ConfigureAwait(false);
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
-                // Seeks close the previous socket. Avoid recording media URLs in exception logs.
-                if (!sent && !stop.IsCancellationRequested)
+                // A seek or cancellation by the decoder closes the socket. Only upstream timeouts are 504s.
+                if (stop.IsCancellationRequested || request is { Retired: true } ||
+                    (deadline.IsCancellationRequested && disconnect != null && await disconnect.ConfigureAwait(false))) return;
+                bool timeout = deadline.IsCancellationRequested || e is OperationCanceledException or TimeoutException ||
+                    e.InnerException is TimeoutException;
+                int code = timeout ? 504 : 502;
+                if (!sent || timeout) info?.Record(code);
+                if (!sent)
                 {
-                    if (!deadline.IsCancellationRequested) Volatile.Write(ref _lastError, 502);
-                    try { await FailAsync(client.GetStream(), 502, stop).ConfigureAwait(false); }
+                    if (!subtitle && !deadline.IsCancellationRequested) Volatile.Write(ref _lastError, code);
+                    try { await FailAsync(client.GetStream(), code, stop).ConfigureAwait(false); }
                     catch (Exception err) when (err is IOException or SocketException or InvalidOperationException or OperationCanceledException) { }
                 }
             }
@@ -258,11 +363,144 @@ public sealed partial class MediaRelay : IAsyncDisposable
         }
     }
 
-    private async Task<bool> ForwardBodyAsync(HttpResponseMessage response, NetworkStream stream, bool subtitle,
-        CancellationTokenSource deadline, long remaining = long.MaxValue)
+    // Only a complete response or a single, self-consistent byte range can
+    // contribute bytes. A server ignoring Range and returning 200 starts at zero.
+    private readonly record struct MediaRange(long First, long Last, long Total, string? ETag, DateTimeOffset? Modified)
+    {
+        public static MediaRange? Read(HttpResponseMessage response, RangeItemHeaderValue? request = null)
+        {
+            var headers = response.Content.Headers;
+            string mime = headers.ContentType?.MediaType ?? "";
+            if (mime.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) ||
+                mime.Equals("application/dash+xml", StringComparison.OrdinalIgnoreCase) ||
+                headers.ContentEncoding.Any(e => !e.Equals("identity", StringComparison.OrdinalIgnoreCase))) return null;
+            string? tag = response.Headers.ETag?.ToString();
+            if (response.StatusCode == HttpStatusCode.OK && !headers.Contains("Content-Range") &&
+                headers.ContentLength is long length && length > 0)
+                return new(0, length - 1, length, tag, headers.LastModified);
+            if (response.StatusCode == HttpStatusCode.PartialContent &&
+                headers.ContentRange is { From: long from, To: long to, Length: long total } range &&
+                range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) && from >= 0 && from <= to && to < total &&
+                (headers.ContentLength is not long size || size == to + 1 - from))
+            {
+                if (request is { From: long first } && (from != first || request.To is long last && to > last) ||
+                    request is { From: null, To: long suffix } && from != Math.Max(0, total - suffix)) return null;
+                return new(from, to, total, tag, headers.LastModified);
+            }
+            return null;
+        }
+
+        public bool Matches(MediaRange other) => Total == other.Total &&
+            (ETag == null || other.ETag == ETag) && (Modified == null || other.Modified == Modified);
+    }
+
+    private sealed class PlaybackCapture(PlaybackBytes bytes)
+    {
+        private readonly Lock _gate = new();
+        private DiskRequest? _active;
+        private int _latest;
+        private MediaRange? _source;
+        private bool _disabled;
+        internal PlaybackDisk? Disk => bytes.Disk;
+        internal readonly SemaphoreSlim Writer = new(1, 1);
+        internal DiskSource? Cached { get; private set; }
+
+        // One registered playback URL has one primary decoder. An open-ended
+        // seek replaces its previous read even if the old socket is still open.
+        // Finite probes must never cancel playback. Order by accept, not by
+        // when the upstream server happens to finish sending HTTP headers.
+        internal async ValueTask<bool> TakeWriterAsync(DiskRequest request)
+        {
+            var ct = request.Lifetime.Token;
+            ct.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                if (request.Id < _latest) return false;
+                if (request.Primary)
+                {
+                    _latest = request.Id;
+                    if (_active is { } old)
+                    {
+                        old.Retired = true;
+                        _ = old.Lifetime.CancelAsync();
+                    }
+                }
+            }
+            // The departing pump cancels and joins its producer before
+            // releasing Writer. Begin must never race its last disk write.
+            if (!await Writer.WaitAsync(request.Primary ? Timeout.Infinite : 0, ct).ConfigureAwait(false)) return false;
+            lock (_gate)
+            {
+                if (request.Id >= _latest && !ct.IsCancellationRequested)
+                {
+                    _active = request;
+                    return true;
+                }
+            }
+            Writer.Release();
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+
+        internal void ReleaseWriter()
+        {
+            lock (_gate) _active = null;
+            Writer.Release();
+        }
+
+        internal bool Bind(DiskSource source)
+        {
+            lock (_gate)
+            {
+                if (!Accept(source.Range)) return false;
+                Cached = source;
+                return true;
+            }
+        }
+
+        // Concurrent seeks can leave a previous response in flight. If the
+        // representation changes, stop sharing rather than splice two versions.
+        private bool Accept(MediaRange range)
+        {
+            if (_disabled) return false;
+            if (_source is { } source && !source.Matches(range))
+            {
+                _disabled = true;
+                bytes.Clear();
+                return false;
+            }
+            _source = range;
+            return true;
+        }
+
+        public void Store(MediaRange range, long offset, ReadOnlySpan<byte> data)
+        {
+            lock (_gate)
+            {
+                if (!Accept(range)) return;
+                try { bytes.Store(offset, range.Total, data); }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    // This secondary consumer must never interrupt the playback socket.
+                    _disabled = true;
+                    bytes.Clear();
+                }
+            }
+        }
+    }
+
+    private async Task<bool> ForwardBodyAsync(HttpResponseMessage response, Destination stream, bool subtitle,
+        CancellationTokenSource deadline, PlaybackCapture? capture, MediaRange? range, long remaining = long.MaxValue)
     {
         // A paused decoder can exert back-pressure indefinitely. Only upstream reads have an idle timeout.
         using var source = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+        return await ForwardStreamAsync(source, stream, subtitle, deadline, capture, range, remaining).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ForwardStreamAsync(Stream source, Destination stream, bool subtitle,
+        CancellationTokenSource deadline, PlaybackCapture? capture, MediaRange? range, long remaining)
+    {
+        long offset = range?.First ?? 0;
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
         {
@@ -276,7 +514,12 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 if (!subtitle) Interlocked.Add(ref _mediaReceived, read);
                 deadline.CancelAfter(Timeout.InfiniteTimeSpan);
                 await stream.WriteAsync(buffer.AsMemory(0, read), deadline.Token).ConfigureAwait(false);
-                Interlocked.Add(ref _bytes, read);
+                if (capture != null && range is { } part)
+                {
+                    if (read > part.Last + 1 - offset) { range = null; continue; }
+                    capture.Store(part, offset, buffer.AsSpan(0, read));
+                    offset += read;
+                }
             }
             return remaining == 0;
         }
@@ -285,12 +528,14 @@ public sealed partial class MediaRelay : IAsyncDisposable
 
     // One GET or HEAD per socket. A seek closes the old socket while upstream may still be waiting
     // for data. Observe that disconnect without waiting for the next outgoing write or idle timer.
-    private static async Task WatchDisconnectAsync(NetworkStream stream, CancellationTokenSource lifetime)
+    private static async Task<bool> WatchDisconnectAsync(NetworkStream stream, CancellationTokenSource lifetime)
     {
         try { await stream.ReadAsync(new byte[1], lifetime.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException) { return false; }
         catch (Exception e) when (e is SocketException or IOException or ObjectDisposedException) { }
+        if (lifetime.IsCancellationRequested) return false;
         await lifetime.CancelAsync().ConfigureAwait(false);
+        return true;
     }
 
     private sealed record Input(string Path, bool Head, RangeHeaderValue? Range);
@@ -338,7 +583,8 @@ public sealed partial class MediaRelay : IAsyncDisposable
         (await OpenAsync(http, file, head, range, false, ct).ConfigureAwait(false)).Response;
 
     private static async Task<(HttpResponseMessage Response, Uri Address, bool Manifest, bool IncludeHeaders)> OpenAsync(
-        HttpClient http, WebMedia file, bool head, RangeHeaderValue? range, bool manifest, CancellationToken ct, bool speculative = false)
+        HttpClient http, WebMedia file, bool head, RangeHeaderValue? range, bool manifest, CancellationToken ct,
+        bool speculative = false, RangeConditionHeaderValue? validator = null)
     {
         Uri uri = SourceLinks.WithoutEmbyToken(file.Address, file.Headers);
         bool includeHeaders = file.Headers.Count > 0;
@@ -355,6 +601,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
             if (manifest && speculative) throw new NotSupportedException();
             if (manifest) range = null;
             request.Headers.Range = range;
+            if (range != null && validator != null) request.Headers.IfRange = validator;
             var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Moved or HttpStatusCode.Redirect or HttpStatusCode.RedirectMethod
                 or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect && response.Headers.Location is { } location)
@@ -466,10 +713,12 @@ public sealed partial class MediaRelay : IAsyncDisposable
         Interlocked.Exchange(ref _prefix, null)?.Dispose();
         lock (_files)
         {
+            foreach (var entry in _files.Values) entry.Capture?.Disk?.Dispose();
             _files.Clear();
             _derived.Clear();
             _recent.Clear();
         }
+        _parallelGate.Dispose();
         _connections.Dispose();
         _stop.Dispose();
     }

@@ -3,7 +3,12 @@ using System.Globalization;
 namespace LovisPlayer.Core;
 
 internal sealed record FileNode(
-    string Name, bool Folder, long? Size, DateTimeOffset? Modified, string? Thumb = null, bool Disc = false);
+    string Name, bool Folder, long? Size, DateTimeOffset? Modified, string? Thumb = null, bool Disc = false,
+    string? Segment = null, bool Video = false, bool Image = false)
+{
+    // A drive may allow identically named files. Match sidecars by name but resolve them by ID.
+    public string Under(string parent) => LibraryPath.Join(parent, Segment ?? Name);
+}
 
 internal static class FileCatalog
 {
@@ -109,7 +114,15 @@ internal static class FileCatalog
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            if (!file.Folder && !FileLibrary.IsMedia(file.Name) && !FileLibrary.IsPlaylist(file.Name))
+            if (file.Image)
+            {
+                // A drive image can be opened on its own and also supply artwork for a movie.
+                // It must not count as another movie when matching shared poster.jpg / movie.nfo.
+                related.Add(file);
+                visible.Add(new(file, file.Name, new Attachments()));
+                continue;
+            }
+            if (!file.Folder && !file.Video && !FileLibrary.IsMedia(file.Name) && !FileLibrary.IsPlaylist(file.Name))
             {
                 related.Add(file);
                 continue;
@@ -129,9 +142,9 @@ internal static class FileCatalog
         foreach (var (file, title, extras) in visible)
         {
             ct.ThrowIfCancellationRequested();
-            string key = LibraryPath.Join(path, file.Name);
+            string key = file.Under(path);
             string? nfo = extras.Nfo;
-            string? posterPath = extras.Poster is { } art ? LibraryPath.Join(path, art.Name) : null;
+            string? posterPath = extras.Poster?.Under(path);
             string? poster = file.Thumb ?? extras.Poster?.Thumb;
             if (dir != null)
             {
@@ -157,6 +170,8 @@ internal static class FileCatalog
                 Name = file.Name,
                 Title = title,
                 IsFolder = file.Folder,
+                IsImage = file.Image,
+                IsVideo = !file.Folder && !file.Image && (file.Video || FileLibrary.IsVideoFile(file.Name)),
                 IsDisc = file.Disc || (!file.Folder && Path.GetExtension(file.Name).Equals(".iso", StringComparison.OrdinalIgnoreCase)),
                 IsPlaylist = !file.Folder && FileLibrary.IsPlaylist(file.Name),
                 Size = file.Size,
@@ -175,6 +190,7 @@ internal static class FileCatalog
     private static int Compare(FileNode left, FileNode right)
     {
         if (left.Folder != right.Folder) return left.Folder ? -1 : 1;
+        if (left.Image != right.Image) return left.Image ? 1 : -1;
         int comparison = SortByName.Compare(left.Name, right.Name,
             CompareOptions.IgnoreCase | CompareOptions.NumericOrdering);
         return comparison != 0 ? comparison : string.CompareOrdinal(left.Name, right.Name);

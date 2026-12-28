@@ -89,10 +89,10 @@ public sealed class DanmakuLayer : FrameworkElement
         : _visible.TryGetValue(index, out var visual) ? visual.Offset.X : double.NaN;
 
     /// <summary>HUD cutouts move independently of the comment lanes and clock.</summary>
-    internal void SetExclusions(Rect drawer, Rect speedBadge, double speedRadius)
+    internal void SetExclusions(Rect drawer, Rect speedBadge, double speedRadius, double drawerRadius = Corners.Panel)
     {
         VerifyAccess();
-        var next = new DanmakuCutouts(drawer, speedBadge, speedBadge.IsEmpty ? 0 : speedRadius);
+        var next = new DanmakuCutouts(drawer, speedBadge, speedBadge.IsEmpty ? 0 : speedRadius, drawerRadius);
         if (_cutouts == next) return;
         _cutouts = next;
         UpdateClip();
