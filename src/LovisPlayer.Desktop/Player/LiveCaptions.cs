@@ -119,7 +119,7 @@ internal sealed partial class PlayerWindow
         {
             ToggleSetting("缓存识别结果", _storeSpeech, value => _storeSpeech = value).IsEnabled = !running;
             Hint(_session?.HasPlaybackStore == true
-                ? "按视频实际缓冲范围识别。暂停时仍会处理已缓冲内容，开启翻译后可能产生接口费用。"
+                ? "按视频缓冲范围识别，暂停时也会继续处理已缓冲的音频。"
                 : "最多预读约 2 分钟。暂停时最多处理当前及后两段。");
         }
         Hint("与影片字幕独立显示。可在字幕面板调整字号。");

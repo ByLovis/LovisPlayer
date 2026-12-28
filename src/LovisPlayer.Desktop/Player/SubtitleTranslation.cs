@@ -111,7 +111,7 @@ internal sealed partial class PlayerWindow
         string hint = source == null ? "请选择文字字幕，或在「实时字幕」中开启识别和翻译。" :
             !supported ? "请改选 SRT、ASS 或 VTT 等文字字幕，也可在「实时字幕」中翻译对白。" :
             $"{from} → {target}  ·  " + (active ? "译文在上，原文在下" : _session?.HasPlaybackBuffer == true
-                ? "按视频缓冲范围翻译，暂停时也可能产生接口费用" : source.External
+                ? "按视频缓冲范围翻译，暂停时也会继续" : source.External
                 ? "优先使用本地译文" : "优先翻译播放中已读取的字幕");
         _translationStatus = Txt(_translationNote ?? hint, 12.5, _translationFailed ? "Danger" : "Muted", wrap: true);
         AutomationProperties.SetName(_translationStatus, "翻译状态");

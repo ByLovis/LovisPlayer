@@ -38,7 +38,7 @@ internal sealed partial class PlayerWindow
         string target = SubtitleTranslationDialog.LanguageName(options.Target(SubtitleTranslationDialog.UiLanguage(this)));
         string service = Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var endpoint) && endpoint.Host.Length > 0
             ? endpoint.IdnHost : "已配置的翻译服务";
-        string notice = $"仅本片生效 · 译为{target}\n识别文字会发至 {service}，可能收费。音频留在本机。";
+        string notice = $"仅本片生效 · 译为{target}\n识别文字会发至 {service}，音频留在本机。";
         var toggle = Switch(enabled, SetSpeechTranslation);
         toggle.IsEnabled = !_closing && !_loading && !_error && _itemLife != null;
         AutomationProperties.SetName(toggle, "实时字幕翻译");
