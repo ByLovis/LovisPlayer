@@ -183,10 +183,10 @@ public static class CaptionAudio
                      track["demux-duration"].Number));
                 if (Native.Number(handle, "track-list/count") == 0) continue;
                 if (!Native.MatchesTimeline(handle, edition, duration))
-                    throw new InvalidDataException("音轨的时间轴与当前播放版本不一致，请改用直接识别播放声音。");
+                    throw new InvalidDataException("音轨的时间轴与当前播放版本不一致，无法生成实时字幕。");
                 if (!selected) throw new InvalidDataException("当前音轨与识别所选音轨不一致，请重新选择内置音轨。");
                 if (!Native.Flag(handle, "seekable"))
-                    throw new InvalidDataException("此音轨不支持定位，请改用直接识别播放声音。");
+                    throw new InvalidDataException("此音轨不支持定位，无法生成实时字幕。");
                 if (duration <= 0) duration = Native.Number(handle, "duration");
                 if (duration > 0 && start >= duration - .001) return (null, duration);
                 // Demux duration is a hint for tail validation. A late-starting
@@ -221,7 +221,7 @@ public static class CaptionAudio
                 _ => null
             });
         return end.Reason == Native.EndReason.Redirect
-            ? new InvalidDataException("音轨地址返回了播放列表，请改用直接识别播放声音。")
+            ? new InvalidDataException("音轨地址返回了播放列表，无法预读音轨。")
             : new IOException("音轨读取意外中断，请重试。");
     }
 }

@@ -85,6 +85,7 @@ internal static partial class Program
                 else if (args is ["--speech-settings"]) await SpeechSettingsChecksAsync();
                 else if (args is ["--corners"]) await CornerChecksAsync(Console.ReadLine());
                 else if (args is ["--cache-settings"]) await CacheSettingsChecksAsync();
+                else if (args is ["--seek-preread"] or ["--seek-preread", _]) await SeekPrereadAsync(args.ElementAtOrDefault(1));
                 else if (args is ["--large-emby", var modelPath, var cacheMode]) await LargeEmbyAsync(modelPath, cacheMode);
                 else if (args is ["--large-emby", ..]) throw new TestFailure("Expected model path and mode.");
                 else if (args is ["--cache-limit", "256" or "512" or "1024" or "2048" or "4096" or "8192"])
@@ -159,12 +160,12 @@ internal static partial class Program
                 else if (args is ["--tracks"] or ["--tracks", "--capture", _]) await TrackPickerTests.RunAsync();
                 else if (args is ["--tracks", _] or ["--tracks", _, "--capture", _]) await TrackPickerTests.RunAsync(args[1]);
                 else await StartAsync(live ? args[1] : null, args is ["--stress"], args is ["--layout", _]);
-                background.Verify();
+                if (args is not ["--seek-preread", ..]) background.Verify();
                 result = 0;
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine((live || args is ["--large-emby", ..] or ["--danmu-render"] or ["--stream-translation", ..] or ["--live-models"] or ["--open-link"])
+                Console.Error.WriteLine((live || args is ["--large-emby", ..] or ["--seek-preread", ..] or ["--danmu-render"] or ["--stream-translation", ..] or ["--live-models"] or ["--open-link"])
                     && ex is not TestFailure ? ex.GetType().Name : ex.Message);
                 Console.Error.WriteLine(ex.StackTrace);
             }

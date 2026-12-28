@@ -29,8 +29,8 @@ internal static partial class Program
                 if (app.Store.LoadWarning != null || app.Settings.History.Count != 0)
                     throw new TestFailure("Unexpected speech profile warning or history.");
                 if (pass == 0 && app.Settings.SpeechRecognition is not
-                    { Model: "", Language: "", CpuOnly: false, CacheResults: false, PreferPlaybackAudio: false })
-                    throw new TestFailure("New profiles should not opt into audio capture or caching.");
+                    { Model: "", Language: "", CpuOnly: false, CacheResults: false })
+                    throw new TestFailure("Unexpected speech recognition defaults for a new profile.");
                 var shell = new MainWindow(app) { Width = 960, Height = 740 };
                 OffscreenSheets.HideFromDesktop(shell);
                 try
@@ -50,7 +50,7 @@ internal static partial class Program
                         model.Items.Count != CaptionModels.All.Count)
                         throw new TestFailure($"Unexpected speech model or language on settings pass {pass}.");
 
-                    foreach (string name in new[] { "仅使用 CPU", "缓存识别结果", "直接识别播放声音" })
+                    foreach (string name in new[] { "仅使用 CPU", "缓存识别结果" })
                     {
                         var toggle = SpeechControl<CheckBox>(page, name);
                         if (!toggle.IsVisible || !toggle.IsEnabled || toggle.IsChecked != (pass > 0))
@@ -96,7 +96,7 @@ internal static partial class Program
         var saved = new SettingsStore(directory);
         var preferences = saved.Value.SpeechRecognition;
         if (saved.LoadWarning != null || preferences.Model != model || preferences.Language != language ||
-            !preferences.CacheResults || !preferences.CpuOnly || !preferences.PreferPlaybackAudio)
+            !preferences.CacheResults || !preferences.CpuOnly)
             throw new TestFailure("The selected speech preferences were not saved immediately.");
     }
 
@@ -125,10 +125,11 @@ internal static partial class Program
             var model = SpeechControl<ComboBox>(drawer, "语音模型");
             var language = SpeechControl<ComboBox>(drawer, "识别语言");
             if (model.SelectedIndex != 0 || language.SelectedIndex != 2 ||
-                SpeechControl<CheckBox>(drawer, "仅使用 CPU").IsChecked != true)
+                SpeechControl<CheckBox>(drawer, "仅使用 CPU").IsChecked != true ||
+                SpeechControl<CheckBox>(drawer, "缓存识别结果").IsChecked != true)
                 throw new TestFailure("Playback did not inherit the selected speech preferences.");
             if (SpeechControl<Button>(drawer, "下载模型并开启").IsEnabled ||
-                SpeechControl<CheckBox>(drawer, "直接识别播放声音") is not { IsChecked: true, IsEnabled: false })
+                SpeechControl<TextBlock>(drawer, "实时字幕状态").Text != "等待可用音轨。")
                 throw new TestFailure("A player without an audio track must not offer to start recognition.");
             CheckIdle();
             language.SelectedIndex = 3;

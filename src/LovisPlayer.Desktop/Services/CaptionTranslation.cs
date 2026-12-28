@@ -15,13 +15,11 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
     private readonly Dictionary<int, Window> _windows = [];
     private Window? _partial;
     private CancellationTokenSource? _pending;
-    private int _reading, _through, _missed, _positionMs, _current, _capacity = CaptionPrefetch.Capacity;
+    private int _reading, _through, _positionMs, _current, _capacity = CaptionPrefetch.Capacity;
     private long _backgroundAfter;
-    private string? _liveSource, _liveText;
     private bool _failed, _disposed;
 
     private bool Stopped => _disposed || ct.IsCancellationRequested;
-    public string? LiveText => Stopped ? null : _liveText;
 
     public string? Lookup(SpeechLine? line)
     {
@@ -81,26 +79,8 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
         }
     }
 
-    // A late live translation must never appear over a subsequent utterance.
-    // Do not keep sending paid requests indefinitely if none finish in time.
-    public void Listen(string? text)
-    {
-        if (Stopped || _failed || text == _liveSource) return;
-        bool behind = _pending != null;
-        Pause();
-        if (string.IsNullOrWhiteSpace(text)) return;
-        if (behind && ++_missed >= 3)
-        {
-            Fail("翻译速度跟不上播放，请尝试更快的模型。");
-            return;
-        }
-        _liveSource = text;
-        _ = TranslateAsync([new(-1, [new(0, 3.5, text)])], null);
-    }
-
     public void Pause()
     {
-        _liveSource = _liveText = null;
         _partial = null;
         var pending = _pending;
         _pending = null;
@@ -149,16 +129,14 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
                 }
                 // Preserve the translated prefix of a growing final window.
                 string[] prefix = [];
-                if (index >= 0 && _windows.TryGetValue(index, out var old) && old.Source.Length < lines.Length &&
+                if (_windows.TryGetValue(index, out var old) && old.Source.Length < lines.Length &&
                     lines.AsSpan(0, old.Source.Length).SequenceEqual(old.Source)) prefix = old.Translations;
                 slices.Add(new(item, destination, prefix, cues.Count));
                 foreach (var line in lines.Skip(prefix.Length))
                     cues.Add(new((int)(line.Start * 1000), (int)(line.End * 1000), line.Text));
             }
             if (slices.Count == 0) return;
-            int Position() => _reading < 0 ? 0 : Volatile.Read(ref _positionMs);
-            await _session.TranslateAsync([.. cues], Position, Publish, token,
-                _reading < 0 ? TimeSpan.FromSeconds(4) : null);
+            await _session.TranslateAsync([.. cues], () => Volatile.Read(ref _positionMs), Publish, token);
 
             async Task Publish(string[] text, int done, bool partial)
             {
@@ -191,15 +169,8 @@ internal sealed class CaptionTranslation(SubtitleTranslator translator, Subtitle
             {
                 var (index, lines) = item;
                 log?.Write(cached ? DiagnosticEvent.TranslationCacheHit : DiagnosticEvent.SpeechTranslated,
-                    loadId, position: index < 0 ? null : index * CaptionCache.WindowSeconds, count: text.Length);
-                _missed = 0;
+                    loadId, position: index * CaptionCache.WindowSeconds, count: text.Length);
                 _partial = null;
-                if (index < 0)
-                {
-                    _liveText = text[0];
-                    status("已翻译实时字幕", false);
-                    return;
-                }
                 _windows[index] = new(lines, text);
                 while (_windows.Count > _capacity)
                     _windows.Remove(_windows.Keys.MaxBy(k => Math.Abs(k - _current)));

@@ -8,14 +8,19 @@ internal sealed class DetailPickers : Grid
     private readonly MainWindow.PageContent _page;
     private readonly DetailPlayback _playback;
     private readonly PlayerSettings _options;
+    private readonly LibrarySource _server;
+    private readonly Action _save;
     private readonly Action _claim;
     private CancellationTokenSource? _pending;
 
-    public DetailPickers(MainWindow.PageContent page, DetailPlayback playback, PlayerSettings options, Action claim)
+    public DetailPickers(MainWindow.PageContent page, DetailPlayback playback, PlayerSettings options, Action claim,
+        LibrarySource server, Action save)
     {
         _page = page;
         _playback = playback;
         _options = options;
+        _server = server;
+        _save = save;
         _claim = claim;
         Visibility = Visibility.Collapsed;
     }
@@ -60,7 +65,7 @@ internal sealed class DetailPickers : Grid
         var saved = _page.PlaybackSelection.TargetId == item.Id ? _page.PlaybackSelection : default;
         int AutomaticIndex()
         {
-            var preferred = MediaVersions.Preferred(sources, _options.VersionPreference, item.Seconds);
+            var preferred = MediaVersions.Preferred(item, sources, _options.VersionPreference, _options.VersionFor(_server, item));
             return preferred == null ? 0 : Array.IndexOf(sources, preferred);
         }
 
@@ -76,7 +81,12 @@ internal sealed class DetailPickers : Grid
             var labels = VersionLabels(item, sources);
             var versions = Choices(labels.Select(v => v.Label), selected, i =>
             {
-                if (!restoring) _claim();
+                if (!restoring)
+                {
+                    _claim();
+                    _options.RememberVersion(_server, item, sources[i]);
+                    _save();
+                }
                 // The same numeric index on a different file can be another language.
                 ShowTracks(sources[i], !restoring, default);
             });

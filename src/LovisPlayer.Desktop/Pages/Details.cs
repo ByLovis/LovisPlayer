@@ -317,7 +317,7 @@ public partial class MainWindow
             text.Children.Add(plot.Space(top: 8));
         }
 
-        var pickers = new DetailPickers(Page, playback, Options, ClaimVisiblePage);
+        var pickers = new DetailPickers(Page, playback, Options, ClaimVisiblePage, client.Server, _app.Save);
         // The season and the target episode arrive after the title. Reserve
         // the one-row controls so neither response moves the favourite button.
         FrameworkElement controls = item.IsSeries ? new Border { Height = 54, Child = pickers } : pickers;

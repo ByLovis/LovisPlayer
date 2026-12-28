@@ -81,6 +81,8 @@ internal sealed class SettingsStore
     {
         if (!Enum.IsDefined(value.Appearance)) value.Appearance = GlassAppearance.Automatic;
         if (!Enum.IsDefined(value.VersionPreference)) value.VersionPreference = MediaVersionPreference.ServerOrder;
+        if (value.VersionChoices is null || value.VersionChoices.Values.Any(choice => choice is null))
+            throw new JsonException();
         // Nullable annotations do not cover elements inside collections.
         if (value.Sources is null || value.History is null || value.SkipRules is null ||
             value.Player is null || value.Danmaku is null || value.SubtitleTranslation is null ||

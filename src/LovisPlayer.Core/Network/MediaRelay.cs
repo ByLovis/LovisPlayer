@@ -30,7 +30,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
     private readonly SemaphoreSlim _connections = new(16);
     // Root registrations remain valid for the session. Only derived playlist entries can be evicted.
     private readonly record struct FileEntry(WebMedia Source, bool Subtitle, RenewableLink? Link = null,
-        RelayResponseInfo? Response = null, PlaybackCapture? Capture = null, int Threads = 1);
+        RelayResponseInfo? Response = null, PlaybackCapture? Capture = null, int Threads = 1, DiskRequest? Request = null);
     private readonly Dictionary<string, FileEntry> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<LinkKey, LinkedListNode<LinkEntry>> _derived = [];
     private readonly LinkedList<LinkEntry> _recent = new();
@@ -201,7 +201,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 await _connections.WaitAsync(ct).ConfigureAwait(false);
                 TcpClient client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 int id = Interlocked.Increment(ref _nextId);
-                var task = ServeAsync(client, ct);
+                var task = ServeAsync(client, id, ct);
                 _clients.TryAdd(id, task);
                 _ = task.ContinueWith(t =>
                 {
@@ -212,7 +212,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
         catch (Exception ex) when (ct.IsCancellationRequested && ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
     }
 
-    private async Task ServeAsync(TcpClient client, CancellationToken stop)
+    private async Task ServeAsync(TcpClient client, int id, CancellationToken stop)
     {
         using (client)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop))
@@ -220,6 +220,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
             bool sent = false, subtitle = false;
             RelayResponseInfo? info = null;
             Task<bool>? disconnect = null;
+            DiskRequest? request = null;
             try
             {
                 var stream = client.GetStream();
@@ -236,12 +237,17 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 deadline.CancelAfter(TimeSpan.FromSeconds(30));
                 disconnect = WatchDisconnectAsync(stream, deadline);
                 if (link != null) file = link.Current;
-                if (entry.Capture is { } owner && await TryCachedAsync(owner, input, deadline.Token).ConfigureAwait(false) is { } cached)
+                if (!input.Head && entry.Capture is { Disk: not null } owner)
                 {
-                    sent = true;
-                    try { await ServeCachedAsync(entry, input, cached, stream, deadline).ConfigureAwait(false); }
-                    finally { owner.Writer.Release(); }
-                    return;
+                    request = new(id, input.Range?.Ranges.Single()?.To == null, deadline);
+                    entry = entry with { Request = request };
+                    if (await TryCachedAsync(owner, input, request).ConfigureAwait(false) is { } cached)
+                    {
+                        sent = true;
+                        try { await ServeCachedAsync(entry, input, cached, stream, deadline).ConfigureAwait(false); }
+                        finally { owner.ReleaseWriter(); }
+                        return;
+                    }
                 }
                 var promoted = Volatile.Read(ref _prefix);
                 if (promoted?.IsPromoted(input, entry.Capture?.Disk) != true) promoted = null;
@@ -332,7 +338,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 // A seek or cancellation by the decoder closes the socket. Only upstream timeouts are 504s.
-                if (stop.IsCancellationRequested ||
+                if (stop.IsCancellationRequested || request is { Retired: true } ||
                     (deadline.IsCancellationRequested && disconnect != null && await disconnect.ConfigureAwait(false))) return;
                 bool timeout = deadline.IsCancellationRequested || e is OperationCanceledException or TimeoutException ||
                     e.InnerException is TimeoutException;
@@ -391,11 +397,56 @@ public sealed partial class MediaRelay : IAsyncDisposable
     private sealed class PlaybackCapture(PlaybackBytes bytes)
     {
         private readonly Lock _gate = new();
+        private DiskRequest? _active;
+        private int _latest;
         private MediaRange? _source;
         private bool _disabled;
         internal PlaybackDisk? Disk => bytes.Disk;
         internal readonly SemaphoreSlim Writer = new(1, 1);
         internal DiskSource? Cached { get; private set; }
+
+        // One registered playback URL has one primary decoder. An open-ended
+        // seek replaces its previous read even if the old socket is still open.
+        // Finite probes must never cancel playback. Order by accept, not by
+        // when the upstream server happens to finish sending HTTP headers.
+        internal async ValueTask<bool> TakeWriterAsync(DiskRequest request)
+        {
+            var ct = request.Lifetime.Token;
+            ct.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                if (request.Id < _latest) return false;
+                if (request.Primary)
+                {
+                    _latest = request.Id;
+                    if (_active is { } old)
+                    {
+                        old.Retired = true;
+                        _ = old.Lifetime.CancelAsync();
+                    }
+                }
+            }
+            // The departing pump cancels and joins its producer before
+            // releasing Writer. Begin must never race its last disk write.
+            if (!await Writer.WaitAsync(request.Primary ? Timeout.Infinite : 0, ct).ConfigureAwait(false)) return false;
+            lock (_gate)
+            {
+                if (request.Id >= _latest && !ct.IsCancellationRequested)
+                {
+                    _active = request;
+                    return true;
+                }
+            }
+            Writer.Release();
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+
+        internal void ReleaseWriter()
+        {
+            lock (_gate) _active = null;
+            Writer.Release();
+        }
 
         internal bool Bind(DiskSource source)
         {

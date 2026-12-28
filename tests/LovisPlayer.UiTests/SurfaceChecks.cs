@@ -361,10 +361,17 @@ internal static partial class Program
         if (editions.SelectedIndex != 0) throw new TestFailure("The higher bitrate was not selected.");
         await CheckSession("Episode-1", "source-1");
         await CheckSession("Movie-1", "alternate", manual: "alternate");
+        if (app.Settings.VersionChoices.Count != 0)
+            throw new TestFailure("Automatic selection or playback alone changed version memory.");
         editions.SelectedIndex = 1;
+        if (new SettingsStore(path).Value.VersionChoices.Count != 1)
+            throw new TestFailure("The explicit movie version was not saved.");
         await Set(MediaVersionPreference.ServerOrder);
         if (editions.SelectedIndex != 1 || page.VersionId != "alternate")
             throw new TestFailure("A manual choice was lost on navigation.");
+        await CheckSession("Movie-1", "alternate");
+        await CheckSession("Movie-1", "source-1", manual: "source-1");
+        await CheckSession("Episode-1", "source-1");
         Console.WriteLine("PASS  Server order, low/high bitrate, visible metadata, per-item playback sessions, settings persistence and manual selection.");
     }
 

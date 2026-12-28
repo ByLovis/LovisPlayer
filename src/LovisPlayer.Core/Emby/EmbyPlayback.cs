@@ -22,13 +22,13 @@ public sealed partial class EmbyClient
         PrepareAsync(item, version, MediaVersionPreference.ServerOrder, ct);
 
     public async Task<PlaybackTicket> PrepareAsync(MediaItem item, string? version, MediaVersionPreference preference,
-        CancellationToken ct, StreamSelection streams = default)
+        CancellationToken ct, StreamSelection streams = default, MediaVersionChoice? remembered = null)
     {
         // Only a user-selected ID is binding. The server may add, remove or deny
         // other versions between fetching item metadata and negotiating playback.
         string? requested = version;
         if (requested == null && item.MediaSources is { Length: > 1 } choices)
-            requested = MediaVersions.Preferred(choices, preference, item.Seconds)?.Id;
+            requested = MediaVersions.Preferred(item, choices, preference, remembered)?.Id;
         var profile = new
         {
             Name = "LovisPlayer",
@@ -92,7 +92,7 @@ public sealed partial class EmbyClient
         var sources = info.MediaSources ?? [];
         var selected = requested == null ? null : sources.FirstOrDefault(s => s?.Id == requested);
         if (version == null && !Usable(selected))
-            selected = MediaVersions.Preferred(sources, preference, item.Seconds, negotiated: true) ??
+            selected = MediaVersions.Preferred(item, sources, preference, remembered, negotiated: true) ??
                 sources.FirstOrDefault(Usable) ?? sources.FirstOrDefault(s => s != null);
         var source = selected ?? throw new ServiceException("未找到可用的媒体版本。");
         var session = !string.IsNullOrEmpty(info.PlaySessionId) ? info.PlaySessionId : Guid.NewGuid().ToString("N");

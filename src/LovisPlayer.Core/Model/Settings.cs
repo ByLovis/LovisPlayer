@@ -33,6 +33,7 @@ public sealed class PlayerSettings
     public bool ShowTitleArt { get; set; } = true;
     public GlassAppearance Appearance { get; set; }
     public MediaVersionPreference VersionPreference { get; set; }
+    public Dictionary<string, MediaVersionChoice> VersionChoices { get; set; } = new();
     public int PosterWidth { get; set; } = 162;
     [JsonIgnore] public LibrarySource? ActiveSource => Sources.FirstOrDefault(s => s.Key == ActiveSourceId);
 
@@ -44,12 +45,31 @@ public sealed class PlayerSettings
         if (History.Count > 200) History.RemoveRange(200, History.Count - 200);
     }
 
+    private static string? VersionKey(LibrarySource source, MediaItem item)
+    {
+        if (source.Kind != SourceKind.Emby || string.IsNullOrWhiteSpace(item.Id)) return null;
+        if (item.IsEpisode && !string.IsNullOrWhiteSpace(item.SeriesId))
+            return $"{source.Key}/series/{MediaVersionChoice.Hash(item.SeriesId)}";
+        return item.Type is "Movie" or "Episode" ? $"{source.Key}/item/{MediaVersionChoice.Hash(item.Id)}" : null;
+    }
+
+    public MediaVersionChoice? VersionFor(LibrarySource source, MediaItem item) =>
+        VersionKey(source, item) is { } key ? VersionChoices.GetValueOrDefault(key) : null;
+
+    public void RememberVersion(LibrarySource source, MediaItem item, MediaSource version)
+    {
+        if (!string.IsNullOrWhiteSpace(version.Id) && VersionKey(source, item) is { } key)
+            VersionChoices[key] = MediaVersionChoice.Capture(item, version);
+    }
+
     public void Forget(LibrarySource source)
     {
         Sources.RemoveAll(x => x.Key == source.Key);
         History.RemoveAll(x => x.SourceId == source.Key);
         foreach (var key in SkipRules.Keys.Where(x => x.StartsWith(source.Key + "/", StringComparison.Ordinal)).ToArray())
             SkipRules.Remove(key);
+        foreach (var key in VersionChoices.Keys.Where(x => x.StartsWith(source.Key + "/", StringComparison.Ordinal)).ToArray())
+            VersionChoices.Remove(key);
         if (ActiveSourceId == source.Key) ActiveSourceId = Sources.FirstOrDefault(s => s.Kind == SourceKind.Emby)?.Key;
     }
 }
@@ -119,14 +139,13 @@ public sealed class PlaybackOptions
     public double Speed { get; set; } = 1;
 }
 
-// Preferences only. Permission to capture audio, recognize or translate is per item.
+// Recognition and translation are enabled separately for each item.
 public sealed class SpeechRecognitionOptions
 {
     public string Model { get; set; } = "";
     public string Language { get; set; } = "";
     public bool CpuOnly { get; set; }
     public bool CacheResults { get; set; }
-    public bool PreferPlaybackAudio { get; set; }
 }
 
 public sealed class DanmakuOptions

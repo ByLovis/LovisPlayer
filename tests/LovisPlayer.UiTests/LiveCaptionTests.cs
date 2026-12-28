@@ -47,53 +47,21 @@ internal static class LiveCaptionTests
                 if (!closed.Task.IsCompleted) player.Close();
                 await closed.Task.WaitAsync(TimeSpan.FromSeconds(30));
             }
-            await StreamingAsync(modelPath, clip, expected, app, translation);
+            await CheckCpuAsync(modelPath, clip, expected);
         }
         finally { root.Delete(recursive: true); }
     }
 
-    // Supply the process-audio callback with a known waveform. Never open a
-    // microphone, unmute the computer or record the user's audio during tests.
-    private static async Task StreamingAsync(string modelPath, string clip, string expected,
-        PlayerServices app, Program.TranslationFixture translation)
+    private static async Task CheckCpuAsync(string modelPath, string clip, string expected)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
-        float[] audio = await CaptionAudio.ReadAsync(clip, 1, null, 0, 3.5, ct);
-        Array.Resize(ref audio, 56000);
-        var state = new PlaybackSnapshot { Started = true, Volume = 65 };
-        var track = new PlaybackTrack(1, "audio", "", "en", "aac", true, false, null);
-        var session = new CaptionSession(track, true, _ => { });
-        var request = translation.SpeechRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var live = new CaptionTranslation(app.Translator, app.Settings.SubtitleTranslation, "zh-CN", (_, _) => { }, ct);
-        session.Update(state, false, 0);
+        float[] audio = await CaptionAudio.ReadAsync(clip, 1, null, 0, CaptionCache.WindowSeconds, ct);
         using var decoder = new CaptionRecognizer(CaptionModels.All[0], Path.GetFullPath(modelPath), "en", false);
-        var read = session.ListenAsync(decoder, ct, (publish, stop) =>
-        {
-            publish(audio);
-            return Task.Delay(Timeout.Infinite, stop);
-        });
-        try
-        {
-            while (!read.IsCompleted && session.Translated == null)
-            {
-                session.Update(state, false, 0, live);
-                await Task.Delay(25, ct);
-            }
-            if (read.IsCompleted) await read;
-            string? caption = session.Update(state, false, 0, live);
-            if (caption?.Contains(expected, StringComparison.OrdinalIgnoreCase) != true ||
-                (await request.Task.WaitAsync(ct)).Dialogue != caption || session.Translated != translation.Translation ||
-                session.Update(state with { Muted = true }, false, 0, live) != null || session.Translated != null ||
-                live.LiveText != null || decoder.Backend != "CPU")
-                throw new InvalidOperationException("Streaming speech, translation or mute failed.");
-        }
-        finally
-        {
-            timeout.Cancel();
-            try { await read; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        }
-        Console.WriteLine("PASS  Streaming PCM, CPU transcription, speech translation, mute and stop.");
+        var lines = await decoder.DecodeAsync(audio, ct);
+        if (decoder.Backend != "CPU" || !lines.Any(line => line.Text.Contains(expected, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("CPU transcription of the embedded audio track failed.");
+        Console.WriteLine("PASS  CPU transcription from a local audio track.");
     }
 
     private static async Task ExerciseAsync(PlayerWindow player, string expected, Program.TranslationFixture translation)

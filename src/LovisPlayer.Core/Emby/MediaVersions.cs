@@ -1,6 +1,54 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace LovisPlayer.Core;
 
 public enum MediaVersionPreference { ServerOrder, HighestBitrate, LowestBitrate }
+
+// Never persist a MediaSource. Even its ID and display name can contain a signed address.
+public sealed record MediaVersionChoice(string IdHash, string? NameHash, string? VideoHash, double Bitrate)
+{
+    internal static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    internal static MediaVersionChoice Capture(MediaItem item, MediaSource source)
+    {
+        var file = MediaVersions.Describe(item, source);
+        var video = file.Video;
+        string? format = file.Resolution.Length == 0 ? null :
+            Hash($"{file.Resolution}/{file.Range}/{video?.Codec?.ToUpperInvariant()}/{video?.BitDepth}/{file.Container}");
+        return new(Hash(source.Id), file.Name.Length == 0 ? null : Hash(file.Name.ToUpperInvariant()),
+            format, MediaVersions.BitsPerSecond(source, item.Seconds));
+    }
+
+    internal MediaSource? Match(MediaItem item, IEnumerable<MediaSource?> sources, bool negotiated)
+    {
+        MediaSource? best = null;
+        int score = 0;
+        double distance = double.PositiveInfinity;
+        foreach (var source in sources)
+        {
+            if (source == null || string.IsNullOrWhiteSpace(source.Id) || !MediaVersions.Usable(source, negotiated)) continue;
+            var candidate = Capture(item, source);
+            if (IdHash == candidate.IdHash) return source;
+
+            // Different episodes commonly change file IDs, names and bitrates. For a movie
+            // never substitute a different cut just because its video format is identical.
+            bool name = NameHash != null && NameHash == candidate.NameHash;
+            bool video = VideoHash != null && VideoHash == candidate.VideoHash;
+            if (!video && VideoHash != null && candidate.VideoHash != null) continue;
+            if (!name && !(item.IsEpisode && video)) continue;
+            int rank = (name ? 2 : 0) + (video ? 1 : 0);
+            double delta = Bitrate > 0 && candidate.Bitrate > 0
+                ? Math.Abs(Bitrate - candidate.Bitrate) : double.PositiveInfinity;
+            if (rank < score || rank == score && delta > distance) continue;
+            // Indistinguishable files fall back to the configured preference.
+            best = rank == score && delta == distance ? null : source;
+            score = rank;
+            distance = delta;
+        }
+        return best;
+    }
+}
 
 /// <summary>Display facts for a single file. A missing field is not a negative HDR result.</summary>
 public sealed record MediaVersionInfo(MediaTrack? Video, string Bitrate, string Name, string Container, string Size)
@@ -14,6 +62,10 @@ public sealed record MediaVersionInfo(MediaTrack? Video, string Bitrate, string 
 /// <summary>Ranks the encodes of a single Emby item. This is not a streaming bandwidth cap.</summary>
 public static class MediaVersions
 {
+    public static MediaSource? Preferred(MediaItem item, MediaSource?[] sources, MediaVersionPreference preference,
+        MediaVersionChoice? remembered, bool negotiated = false) =>
+        remembered?.Match(item, sources, negotiated) ?? Preferred(sources, preference, item.Seconds, negotiated);
+
     public static MediaSource? Preferred(IEnumerable<MediaSource?> sources, MediaVersionPreference preference,
         double duration, bool negotiated = false)
     {
@@ -48,7 +100,7 @@ public static class MediaVersions
 
     // Server bitrate is the complete file rate. When absent, calculate an average
     // from that version's bytes and duration. A lone video stream is a last resort.
-    private static double BitsPerSecond(MediaSource? source, double duration, MediaItem? fallback = null)
+    internal static double BitsPerSecond(MediaSource? source, double duration, MediaItem? fallback = null)
     {
         if (source?.Bitrate is > 0) return source.Bitrate.Value;
         if (source?.RunTimeTicks is > 0) duration = source.RunTimeTicks.Value / (double)TimeSpan.TicksPerSecond;

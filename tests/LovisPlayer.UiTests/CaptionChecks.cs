@@ -1,3 +1,4 @@
+using LovisPlayer.Desktop;
 using LovisPlayer.Desktop.Services;
 using LovisPlayer.Playback;
 
@@ -10,14 +11,6 @@ internal static partial class Program
         await CaptionModelTests.RunAsync();
         await CaptionCacheTests.RunAsync();
         await CaptionTranslationTests.RunAsync();
-        var buffer = new SpeechBuffer();
-        var blocks = new List<float[]>();
-        float[] samples = Enumerable.Range(0, 112000).Select(i => (float)i).ToArray();
-        buffer.Append(samples.AsSpan(0, 90), blocks.Add);
-        buffer.Append(samples.AsSpan(90), blocks.Add);
-        if (blocks.Count != 2 || !blocks[0].AsSpan(8000).SequenceEqual(samples.AsSpan(0, 56000)) ||
-            !blocks[1].AsSpan().SequenceEqual(samples.AsSpan(48000)))
-            throw new TestFailure("Realtime PCM overlap or block length.");
 
         var lines = CaptionSession.Clip([new(0, 1, "prior"), new(1, 4, "alpha"), new(12, 16, "beta")], 10, 12, 24);
         if (lines is not [{ Start: 12, End: 14, Text: "alpha" }, { Start: 22, End: 24, Text: "beta" }])
@@ -33,10 +26,19 @@ internal static partial class Program
         }
         if (timeline.Has(0)) throw new TestFailure("Unbounded caption timeline.");
         var track = new PlaybackTrack(2, "audio", "voice", "en", "aac", true, false, 4);
-        var session = new CaptionSession(track, false, _ => { });
+        var session = new CaptionSession(track, _ => { });
         if (!session.Matches(track) || session.Matches(track with { Id = 3 }) ||
             session.Matches(track with { FfmpegIndex = 2 }) || session.Matches(track with { External = true }))
             throw new TestFailure("Caption track identity.");
-        Console.WriteLine("PASS  Live PCM overlap, media clock boundaries and audio track identity.");
+        var state = new PlaybackSnapshot
+        {
+            Started = true, Muted = true, Paused = true, Seekable = true, Duration = 60, Tracks = [track]
+        };
+        if (PlayerWindow.AudioReadRestriction(state, null) != null ||
+            PlayerWindow.AudioReadRestriction(state with { Tracks = [track with { External = true }] }, null) == null ||
+            PlayerWindow.AudioReadRestriction(state with { Seekable = false }, null) == null ||
+            PlayerWindow.AudioReadRestriction(state with { Duration = 0 }, null) == null)
+            throw new TestFailure("Recognition requires a readable embedded track and a seekable timeline.");
+        Console.WriteLine("PASS  Media clock boundaries, audio track identity and recognition availability.");
     }
 }

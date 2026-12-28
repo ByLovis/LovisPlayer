@@ -45,6 +45,7 @@ public static class EmbyTests
         await ActionsAsync();
         VersionLabels();
         await VersionsAsync();
+        await RememberedVersionsAsync();
         await PlaybackFallbacksAsync();
     }
 
@@ -644,6 +645,71 @@ public static class EmbyTests
         var usable = await client.PrepareAsync(item, null, high, default);
         Check(usable.Source.Id == "plain", "when bitrates are absent, use the first playable stream");
         api.Done();
+    }
+
+    private static async Task RememberedVersionsAsync()
+    {
+        var server = new LibrarySource { Key = "library" };
+        var other = new LibrarySource { Key = "library-2" };
+        var settings = JsonSerializer.Deserialize<PlayerSettings>("{}")!;
+        Check(settings.VersionChoices.Count == 0, "old profiles have no automatic version overrides");
+        settings.VersionPreference = MediaVersionPreference.HighestBitrate;
+        static MediaSource Version(string id, string name, int rate, int width = 1920) => new()
+        {
+            Id = id, Name = name, Bitrate = rate, Container = "mkv",
+            MediaStreams = [new() { Type = "Video", Codec = "hevc", Width = width, VideoRange = "SDR" }]
+        };
+        var movie = new MediaItem { Type = "Movie", Id = "series" };
+        var first = new MediaItem { Type = "Episode", SeriesId = "series", Id = "ep6" };
+        var fast = Version("4k", "4K", 25_000_000, 3840);
+        var small = Version("new-id", "S02E07", 6_100_000);
+        var next = new MediaItem { Type = "Episode", SeriesId = "series", Id = "ep7", MediaSources = [fast, small] };
+        var replacement = Version("third", "S02E07 alternate", 10_000_000);
+        settings.RememberVersion(server, first, Version("old-id", "S01E06", 6_000_000));
+        settings.RememberVersion(server, movie, Version("https://example.invalid/token", "private-token", 6_000_000));
+        settings.RememberVersion(other, movie, fast);
+        string json = JsonSerializer.Serialize(settings);
+        Check(!json.Contains("private-token") && !json.Contains("example.invalid"), "no raw version names or addresses in profiles");
+        settings = JsonSerializer.Deserialize<PlayerSettings>(json)!;
+        MediaSource? Pick(MediaItem item, params MediaSource[] choices) =>
+            MediaVersions.Preferred(item, choices, settings.VersionPreference, settings.VersionFor(server, item));
+        Check(Pick(next, replacement, fast, small) == small && Pick(next, small, fast, replacement) == small,
+            "match technical traits across episodes, using bitrate to resolve multiple encodes");
+        Check(Pick(movie, fast, small) == fast && settings.VersionFor(other, next) == null &&
+            settings.VersionFor(server, new() { Type = "Episode", SeriesId = "another", Id = "ep7" }) == null,
+            "movies, series and libraries have independent choices");
+        var sameName = Version("renamed", "s01e06", 9_000_000);
+        Check(Pick(next, fast, small, sameName) == sameName, "stable edition names take priority over a closer bitrate");
+        var denied = new MediaSource { Id = "old-id", SupportsDirectPlay = false, SupportsDirectStream = false, SupportsTranscoding = false };
+        var different = Version("another", "other", 8_000_000, 1280);
+        Check(Pick(next, denied, different, fast) == fast &&
+            Pick(next, small, Version("twin", "twin", 6_100_000), fast) == fast,
+            "missing, unplayable and ambiguous editions follow the global preference");
+        settings.RememberVersion(server, movie, small);
+        Check(Pick(movie, fast, small) == small && Pick(movie, fast, replacement) == fast,
+            "last explicit movie selection wins without substituting a different cut");
+
+        var api = new MockApi();
+        using var http = new HttpClient(api);
+        var client = Client(http);
+        const string route = "Items/ep7/PlaybackInfo";
+        var choice = settings.VersionFor(server, next);
+        Task<PlaybackTicket> Prepare(MediaItem item) =>
+            client.PrepareAsync(item, null, settings.VersionPreference, default, remembered: choice);
+        api.Expect(HttpMethod.Post, route, JsonSerializer.Serialize(new { MediaSources = new[] { fast, small } }), call =>
+            Check(call.Body.GetProperty("MediaSourceId").GetString() == small.Id, "request this episode's own file ID"));
+        Check((await Prepare(next)).Source.Id == small.Id, "remembered choice overrides a higher bitrate");
+        api.Expect(HttpMethod.Post, route, JsonSerializer.Serialize(new { MediaSources = new[] { fast, small } }));
+        Check((await Prepare(new() { Type = "Episode", Id = "ep7", SeriesId = "series" })).Source.Id == small.Id,
+            "playback negotiation can supply the missing versions");
+        api.Expect(HttpMethod.Post, route, status: HttpStatusCode.NotFound);
+        api.Expect(HttpMethod.Post, route, JsonSerializer.Serialize(new { MediaSources = new[] { different, fast } }));
+        Check((await Prepare(next)).Source.Id == fast.Id && settings.VersionFor(server, next) == choice,
+            "a removed version retries without pinning a temporary fallback");
+        api.Done();
+        settings.Forget(server);
+        Check(settings.VersionChoices.Count == 1 && settings.VersionFor(other, movie) != null &&
+            settings.VersionFor(server, next) == null, "removing a source clears only its saved editions");
     }
 
     private static async Task PlaybackFallbacksAsync()

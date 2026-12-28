@@ -210,6 +210,7 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
                         continue;
                     }
                     if (cursor + length == goal.End && length < (cursor == from ? 4 * Rate : Window) &&
+                        (cursor > goal.Position + Rate || length < Rate) &&
                         Environment.TickCount64 - goal.Changed < 450)
                     {
                         await Task.Delay(90, ct);
@@ -267,7 +268,13 @@ internal sealed class BufferedAudio(PlaybackBytes bytes, DiagnosticLog? log = nu
                         else if (failures >= 2)
                         {
                             var miss = (error as PlaybackBufferMissException)?.Offset ?? -1;
-                            gaps.Add((cursor, cursor + length, miss));
+                            // A seek can start between two MKV clusters. Missing
+                            // preroll for the first one says nothing about the
+                            // rest of this 12-second window. Try the next second
+                            // near the playhead, keeping the actual hole explicit.
+                            long skip = miss >= 0 && cursor <= goal.Position + Rate
+                                ? Math.Min(length, Rate) : length;
+                            gaps.Add((cursor, cursor + skip, miss));
                             gaps.Sort((a, b) => a.Start.CompareTo(b.Start));
                             failures = 0;
                             continue;

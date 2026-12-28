@@ -73,12 +73,6 @@ internal sealed class SpeechSettingsControls(PlayerServices app)
 
     internal CheckBox CpuOnly() => Toggle("仅使用 CPU", () => Preferences.CpuOnly, v => Preferences.CpuOnly = v);
     internal CheckBox CacheResults() => Toggle("缓存识别结果", () => Preferences.CacheResults, v => Preferences.CacheResults = v);
-    internal CheckBox PlaybackAudio(Action? changed = null, bool? forced = null) =>
-        Toggle("直接识别播放声音", () => forced ?? Preferences.PreferPlaybackAudio, v =>
-        {
-            Preferences.PreferPlaybackAudio = v;
-            changed?.Invoke();
-        });
 
     private CheckBox Toggle(string name, Func<bool> read, Action<bool> write)
     {

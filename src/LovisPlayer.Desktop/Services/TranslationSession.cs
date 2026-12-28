@@ -14,7 +14,7 @@ internal sealed class TranslationSession(SubtitleTranslator translator, Subtitle
     private bool _initialized;
 
     public async Task<TranslatedSubtitles> TranslateAsync(SubtitleCue[] cues, Func<int> positionMs,
-        Func<string[], int, bool, Task> publish, CancellationToken ct, TimeSpan? timeout = null)
+        Func<string[], int, bool, Task> publish, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (Options.IncludeContext && !_initialized && media != null && cache != null)
@@ -29,19 +29,15 @@ internal sealed class TranslationSession(SubtitleTranslator translator, Subtitle
             _initialized = true;
         }
         var context = Options.IncludeContext ? new SubtitleContext(media?.SubtitleContext(), _terms) : null;
-        using var deadline = timeout.HasValue ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
-        deadline?.CancelAfter(timeout.GetValueOrDefault());
-        var token = deadline?.Token ?? ct;
 
         Task Partial(string[] lines, int done)
         {
-            token.ThrowIfCancellationRequested();
+            ct.ThrowIfCancellationRequested();
             return publish(lines, done, true);
         }
 
-        var result = await translator.TranslateProgressiveAsync(Options, UiLanguage, cues, context, positionMs, Partial, token);
-        deadline?.CancelAfter(Timeout.InfiniteTimeSpan);
-        token.ThrowIfCancellationRequested();
+        var result = await translator.TranslateProgressiveAsync(Options, UiLanguage, cues, context, positionMs, Partial, ct);
+        ct.ThrowIfCancellationRequested();
         // A rejected track or stale recognition window must not change subsequent prompts.
         await publish(result.Lines, cues.Length, false);
         ct.ThrowIfCancellationRequested();

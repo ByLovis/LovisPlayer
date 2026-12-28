@@ -244,22 +244,28 @@ internal static partial class Program
                     var language = Control<ComboBox>("识别语言");
                     var code = player.State.Tracks.Single(t => t.Type == "audio" && t.Selected).Language;
                     if (code == "ita") language.SelectedIndex = language.Items.IndexOf("意大利语");
-                    Fire(Control<Button>("开启实时字幕"));
+                    var start = Control<Button>("开启实时字幕");
+                    if (!start.IsEnabled)
+                        throw new TestFailure("Audio recognition unavailable. " + Control<TextBlock>("实时字幕状态").Text);
+                    Fire(start);
+                    string SpeechStatus()
+                    {
+                        string status = Control<TextBlock>("实时字幕状态").Text;
+                        if (FindButtons(ui.DrawerItems, "开启实时字幕").Any())
+                            throw new TestFailure("Recognition stopped while reading the playback buffer. " + status);
+                        return status;
+                    }
+                    await Wait(() => SpeechStatus().Contains("已识别至"), "speech prefetch");
                     if (mode == "--emby-audio")
                     {
-                        await Wait(() => Control<TextBlock>("实时字幕状态").Text.Contains("已识别至") ||
-                            FindButtons(ui, "改用播放声音识别").Any(), "audio recognition or recovery action");
-                        if (!FindButtons(ui, "改用播放声音识别").Any() && at + 96 < player.State.Duration)
+                        if (at + 96 < player.State.Duration)
                         {
                             int next = at + 60;
                             int boundary = (next / CaptionCache.WindowSeconds + 2) * CaptionCache.WindowSeconds;
                             await engine.CommandAsync("seek", next.ToString(), "absolute+exact");
                             await Wait(() => !player.State.Seeking && Math.Abs(player.State.Position - next) < .3 &&
-                                (Control<TextBlock>("实时字幕状态").Text.Contains(Format.Time(boundary)) ||
-                                 FindButtons(ui, "改用播放声音识别").Any()), "recognition after seek");
+                                SpeechStatus().Contains(Format.Time(boundary)), "recognition after seek");
                         }
-                        if (FindButtons(ui, "改用播放声音识别").Any())
-                            throw new TestFailure("Could not read the playing stream without loopback.");
                         if (calls.Sent != 0 || !player.State.Started || !player.State.Muted)
                             throw new TestFailure("Audio recognition changed playback or submitted text.");
                         if (item.Source is { PlaybackThreads: > 1 } server)
@@ -276,7 +282,6 @@ internal static partial class Program
                         Console.WriteLine("PASS  Real Emby audio from playback bytes before and after seek.");
                         return;
                     }
-                    await Wait(() => Control<TextBlock>("实时字幕状态").Text.Contains("已识别至"), "speech prefetch");
                     if (calls.Sent != 0) throw new TestFailure("Speech sent without opt-in.");
                     Control<CheckBox>("实时字幕翻译").IsChecked = true;
                     TextBlock? Line(string name) => Descendants<TextBlock>(ui.LayerRoot)

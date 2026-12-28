@@ -8,6 +8,11 @@ namespace LovisPlayer.Core;
 
 public sealed partial class MediaRelay
 {
+    private sealed record DiskRequest(int Id, bool Primary, CancellationTokenSource Lifetime)
+    {
+        internal volatile bool Retired;
+    }
+
     private sealed record DiskSource(MediaRange Range, string Mime, RangeConditionHeaderValue? Validator);
     private sealed record DiskHit(PlaybackDisk Disk, DiskSource Source, MediaRange Range, MediaPrefix? Promoted = null);
 
@@ -35,7 +40,7 @@ public sealed partial class MediaRelay
         if (entry.Capture is { Disk: { Failed: false } disk } owner && range is { } file &&
             file.Last - file.First + 1 >= 2 * PartBytes &&
             (response.StatusCode == HttpStatusCode.PartialContent || response.Headers.AcceptRanges.Contains("bytes")) &&
-            await owner.Writer.WaitAsync(350, lifetime.Token).ConfigureAwait(false))
+            entry.Request is { } request && await owner.TakeWriterAsync(request).ConfigureAwait(false))
         {
             try
             {
@@ -47,14 +52,14 @@ public sealed partial class MediaRelay
                     return;
                 }
             }
-            finally { owner.Writer.Release(); }
+            finally { owner.ReleaseWriter(); }
         }
         await ForwardProducerAsync(entry, response, range, new(this, output), lifetime).ConfigureAwait(false);
     }
 
     // Reuse an already committed range on a seek. Take ownership before
     // preparing HTTP headers so the old producer cannot rotate its pages.
-    private async ValueTask<DiskHit?> TryCachedAsync(PlaybackCapture owner, Input input, CancellationToken ct)
+    private async ValueTask<DiskHit?> TryCachedAsync(PlaybackCapture owner, Input input, DiskRequest request)
     {
         if (input.Head || owner.Disk is not { Failed: false } disk) return null;
         var prefix = Volatile.Read(ref _prefix);
@@ -79,7 +84,7 @@ public sealed partial class MediaRelay
         // Fully cached short probes use MediaPrefix without moving the head.
         if (last < first || last - first + 1 < 2 * PartBytes && (promoted == null || last < disk.Written) ||
             !disk.Contains(first) ||
-            !await owner.Writer.WaitAsync(350, ct).ConfigureAwait(false)) return null;
+            !await owner.TakeWriterAsync(request).ConfigureAwait(false)) return null;
         bool success = false;
         try
         {
@@ -88,7 +93,7 @@ public sealed partial class MediaRelay
             success = true;
             return new(disk, source, source.Range with { First = first, Last = last }, promoted);
         }
-        finally { if (!success) owner.Writer.Release(); }
+        finally { if (!success) owner.ReleaseWriter(); }
     }
 
     private async Task ServeCachedAsync(FileEntry entry, Input input, DiskHit hit, NetworkStream stream,

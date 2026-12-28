@@ -9,7 +9,7 @@ internal sealed partial class PlayerWindow
     private SpeechSettingsControls SpeechControls => _speechControls ??= new(_app);
     private CancellationTokenSource? _speechOperation;
     private CaptionSession? _speechSession;
-    private bool _repairModel, _offerLoopback;
+    private bool _repairModel;
     private string _speechNote = "";
     private TextBlock? _speechStatus;
     private SubtitleTranslationOptions? _speechTranslationOptions;
@@ -20,7 +20,6 @@ internal sealed partial class PlayerWindow
         state.Tracks.FirstOrDefault(t => t.Type == "audio" && t.Selected);
 
     private string? _speechRestriction;
-    private bool _speechAvailable;
 
     internal static string? AudioReadRestriction(PlaybackSnapshot state, MediaSession? media)
     {
@@ -35,13 +34,15 @@ internal sealed partial class PlayerWindow
         return null;
     }
 
-    private bool NeedsLoopback(PlaybackSnapshot state) => AudioReadRestriction(state, _session) != null;
+    private bool CanManageSpeechModel => !_loading && !_error && !_closing && _itemLife != null && _session != null;
+
+    private string? SpeechRestriction(PlaybackSnapshot state) => !CanManageSpeechModel ? "等待可用音轨。" :
+        CurrentAudio(state) == null ? "当前没有选中的音轨。" : AudioReadRestriction(state, _session);
 
     private void RefreshSpeechAvailability(PlaybackSnapshot state)
     {
         if (_panel != "speech" || _speechOperation != null || !state.Started || state.Seeking) return;
-        if (_speechAvailable != (CurrentAudio(state) != null) ||
-            _speechRestriction != AudioReadRestriction(state, _session)) RefreshSpeechOptions();
+        if (_speechRestriction != SpeechRestriction(state)) RefreshSpeechOptions();
     }
 
     private void SpeechOptions()
@@ -50,13 +51,9 @@ internal sealed partial class PlayerWindow
         var model = controls.Model;
         bool installed = controls.Installed(model);
         bool running = _speechOperation != null;
-        var state = State;
-        _speechRestriction = AudioReadRestriction(state, _session);
-        bool required = _speechRestriction != null;
-        bool listen = _speechSession?.Listen ?? (required || controls.Preferences.PreferPlaybackAudio);
-        bool available = _speechAvailable = !_loading && !_error && CurrentAudio(state) != null;
-        _speechStatus = Txt(_speechNote.Length != 0 ? _speechNote : available ?
-            "本机识别原声，仅在本片开启。" : "等待可用音轨。", 13, "Body", wrap: true);
+        _speechRestriction = SpeechRestriction(State);
+        _speechStatus = Txt(_speechNote.Length != 0 ? _speechNote :
+            _speechRestriction ?? "在本机识别当前音轨，仅在本片开启。", 13, "Body", wrap: true);
         AutomationProperties.SetName(_speechStatus, "实时字幕状态");
         Add(_speechStatus.Space(bottom: 12));
         if (running)
@@ -70,26 +67,10 @@ internal sealed partial class PlayerWindow
         else
         {
             string start = !installed ? "下载模型并开启" : _repairModel ? "重新下载并开启" : "开启实时字幕";
-            if (listen)
-                Hint("本次开启将读取本播放器及其子进程的输出声音。请保持有声播放并关闭音频直通。");
-            var button = Btn(start, () =>
-            {
-                // A late buffer or track change must never silently opt the
-                // user into loopback, or retain a stale forced selection.
-                if (AudioReadRestriction(State, _session) != _speechRestriction)
-                {
-                    RefreshSpeechOptions();
-                    return;
-                }
-                BeginSpeech(listen, !installed || _repairModel);
-            }, "Primary");
-            button.IsEnabled = available;
+            if (_speechRestriction != null && _speechNote.Length != 0) Hint(_speechRestriction);
+            var button = Btn(start, () => BeginSpeech(!installed || _repairModel), "Primary");
+            button.IsEnabled = _speechRestriction == null;
             Add(button);
-            if (_offerLoopback && installed && !listen && available)
-            {
-                Hint("可改用 Windows 11 读取本播放器的输出声音。请保持有声播放并关闭音频直通。");
-                Add(Btn("改用播放声音识别", () => BeginSpeech(true, false), "SoftAction"));
-            }
         }
         SpeechTranslationControls();
         Caption("语音模型");
@@ -104,36 +85,29 @@ internal sealed partial class PlayerWindow
         if (!running)
         {
             if (!installed || _repairModel) Hint("从 Hugging Face 下载校验后的模型。也可以导入同版本的 ggml-" + model.Id + ".bin。");
-            Option("导入本地模型", false, () =>
+            var import = Option("导入本地模型", false, () =>
             {
                 var picker = SpeechSettingsControls.ImportPicker(model);
-                if (Prompt(() => picker.ShowDialog(_ui)) == true) BeginSpeech(listen, false, picker.FileName);
+                if (Prompt(() => picker.ShowDialog(_ui)) == true) BeginSpeech(false, picker.FileName);
             }, Glyph.Open);
+            import.IsEnabled = CanManageSpeechModel;
         }
         Caption("识别语言");
         var language = controls.LanguagePicker();
         language.IsEnabled = !running;
         Add(language);
 
-        void Preference(CheckBox toggle, bool available = true)
+        void Preference(CheckBox toggle)
         {
-            toggle.IsEnabled = !running && available;
+            toggle.IsEnabled = !running;
             Add(Sides(Txt(AutomationProperties.GetName(toggle), 14, "Body"), toggle).Space(top: 8, bottom: 8));
         }
         Preference(controls.CpuOnly());
-        Preference(controls.PlaybackAudio(RefreshSpeechOptions, required || running ? listen : null), !required);
-        if (listen)
-        {
-            Hint(required ? _speechRestriction + "可在 Windows 11 使用播放声音识别，字幕会延迟几秒。"
-                : "需要 Windows 11，字幕会延迟几秒。播放声音识别不缓存结果。");
-        }
-        else
-        {
-            Preference(controls.CacheResults());
+        Preference(controls.CacheResults());
+        if (_speechRestriction == null)
             Hint(_session?.HasPlaybackStore == true
                 ? "按视频缓冲范围识别，暂停时也会继续处理已缓冲的音频。"
                 : "最多预读约 2 分钟。暂停时最多处理当前及后两段。");
-        }
         Hint("与影片字幕独立显示。可在字幕面板调整字号。");
         Option("返回字幕", false, () => PanelFor("sub"), Glyph.Back);
     }
@@ -151,11 +125,7 @@ internal sealed partial class PlayerWindow
         if (_panel == "speech" && _speechStatus != null) _speechStatus.Text = text;
     }
 
-    private void ResetSpeech()
-    {
-        StopSpeech("");
-        _offerLoopback = false;
-    }
+    private void ResetSpeech() => StopSpeech("");
 
     // Consent is scoped to this item and this exact service configuration.
     // A track change may restart recognition, but never restart online translation.
@@ -210,27 +180,26 @@ internal sealed partial class PlayerWindow
         SpeechStatus(reason);
     }
 
-    private void BeginSpeech(bool listen, bool download, string? import = null)
+    private void BeginSpeech(bool download, string? import = null)
     {
         if (_speechOperation != null || _itemLife == null || _session == null || _closing || _loading || _error) return;
-        if (CurrentAudio(State) is not { } audio) { SpeechStatus("没有选中的音轨。"); return; }
-        if (import == null && !listen && AudioReadRestriction(State, _session) is { } restriction)
+        var state = State;
+        var audio = CurrentAudio(state);
+        if (import == null && (audio == null || AudioReadRestriction(state, _session) != null))
         {
-            SpeechStatus(restriction);
             RefreshSpeechOptions();
             return;
         }
         var operation = _speechOperation = CancellationTokenSource.CreateLinkedTokenSource(_itemLife.Token);
-        _offerLoopback = false;
         var model = SpeechControls.Model;
         string action = import != null ? "正在导入" : download ? "正在下载" : "正在校验";
         SpeechStatus($"{action} {model.Label}…");
         RefreshSpeechOptions();
-        TrackCleanup(RecognizeAsync(operation, _session, audio, model, listen, action, download, import));
+        TrackCleanup(RecognizeAsync(operation, _session, audio, model, action, download, import));
     }
 
-    private async Task RecognizeAsync(CancellationTokenSource operation, MediaSession media, PlaybackTrack audio,
-        CaptionModel model, bool listen, string action, bool download, string? import)
+    private async Task RecognizeAsync(CancellationTokenSource operation, MediaSession media, PlaybackTrack? audio,
+        CaptionModel model, string action, bool download, string? import)
     {
         var ct = operation.Token;
         void Note(string message)
@@ -254,14 +223,15 @@ internal sealed partial class PlayerWindow
                 Note($"已导入 {model.Label}");
                 return;
             }
+            ArgumentNullException.ThrowIfNull(audio);
             string language = SpeechControls.Language;
             int? edition = State.TimelineEdition;
-            var session = _speechSession = new CaptionSession(audio, listen, Note, _app.Log, _loadId, edition);
+            var session = _speechSession = new CaptionSession(audio, Note, _app.Log, _loadId, edition);
             Note("正在准备识别…");
             RefreshSpeechOptions();
             SyncSpeech(State);
             ct.ThrowIfCancellationRequested();
-            var cache = !listen && SpeechControls.Preferences.CacheResults ?
+            var cache = SpeechControls.Preferences.CacheResults ?
                 await CaptionCache.CreateAsync(_app.Store.DirectoryPath, media, audio, model, language, ct, edition) : null;
             using var recognizer = new CaptionRecognizer(model, path, language, !SpeechControls.Preferences.CpuOnly);
             long load = _loadId;
@@ -275,13 +245,12 @@ internal sealed partial class PlayerWindow
             _app.Log.Write(DiagnosticEvent.SpeechError, _loadId, position: State.Position, error: error,
                 code: (error as MpvException)?.ErrorCode);
             if (_speechSession == null && import == null && error is InvalidDataException) _repairModel = true;
-            _offerLoopback = _speechSession?.Listen == false && error is InvalidDataException or MpvException or IOException or TimeoutException;
             string reason = error switch
             {
                 InvalidDataException or NotSupportedException or TimeoutException => error.Message,
                 HttpRequestException or OperationCanceledException => "下载模型超时或网络不可用，请重试或导入本地模型。",
                 UnauthorizedAccessException => "无法访问模型目录，请检查权限。",
-                MpvException mpv => $"{mpv.Message}（mpv {mpv.ErrorCode}）可尝试「直接识别播放声音」。",
+                MpvException mpv => $"{mpv.Message}（mpv {mpv.ErrorCode}）",
                 _ => "实时字幕启动失败，请检查模型文件和运行库，或尝试仅使用 CPU。"
             };
             Note(reason);
@@ -306,17 +275,17 @@ internal sealed partial class PlayerWindow
         if (_speechSession is not { } session || _speechOperation is not { IsCancellationRequested: false } operation) return;
         int? edition = state.TimelineEdition;
         var audio = CurrentAudio(state);
-        if (edition != _editionId || audio == null || !session.Matches(audio) || (!session.Listen && NeedsLoopback(state)))
+        var restriction = AudioReadRestriction(state, _session);
+        if (edition != _editionId || audio == null || !session.Matches(audio) || restriction != null)
         {
             const string note = "音轨已变化，请重新开启实时字幕。";
-            StopSpeech(note);
-            // Never escalate from file reading to output capture without a new user action.
-            if (audio != null && edition == _editionId && (session.Listen || !NeedsLoopback(state)))
+            StopSpeech(restriction == null ? note : "");
+            if (audio != null && edition == _editionId && restriction == null)
             {
-                BeginSpeech(session.Listen, false);
+                BeginSpeech(false);
                 return;
             }
-            Message(note);
+            Message(restriction ?? note);
             RefreshSpeechOptions();
             return;
         }

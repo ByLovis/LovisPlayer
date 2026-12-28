@@ -41,6 +41,8 @@ internal static class EpisodePreloadTests
             };
             app.Settings.Sources.Add(source);
             app.Select(source);
+            var first = fixture.Episodes[0].Item;
+            app.Settings.RememberVersion(source, first, first.MediaSources![1]);
             Check(!app.Settings.Player.PreloadNextEpisode, "A new profile enabled speculative episode traffic.");
             app.Settings.Player.Mute = true;
             app.Settings.Player.AutoNext = true;
@@ -320,6 +322,12 @@ internal static class EpisodePreloadTests
                     return Json(Lookup(item).Item);
                 case ["emby", "Items", var id, "PlaybackInfo"]:
                     var episode = Lookup(id);
+                    if (episode.Item.MediaSources is { Length: > 1 })
+                    {
+                        using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                        Check(body.RootElement.GetProperty("MediaSourceId").GetString() == "source-" + id,
+                            "Foreground playback or the next episode preload lost the remembered series version.");
+                    }
                     Interlocked.Increment(ref episode.Tickets);
                     return Json(new
                     {
@@ -349,6 +357,11 @@ internal static class EpisodePreloadTests
             SeasonId = "season",
             ParentIndexNumber = 1,
             IndexNumber = number,
+            MediaSources = number > 2 ? null :
+            [
+                new() { Id = $"other-episode-{number}", Name = "其它版本" },
+                new() { Id = $"source-episode-{number}", Name = "选定版本" }
+            ],
             RunTimeTicks = TimeSpan.FromSeconds(16).Ticks,
             UserData = new() { PlaybackPositionTicks = TimeSpan.FromSeconds(resume).Ticks }
         };

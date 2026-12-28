@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using LovisPlayer.Playback;
 
 namespace LovisPlayer.Desktop.Services;
@@ -25,7 +24,7 @@ internal static class CaptionPrefetch
 
 // All clock and caption state stays on the player dispatcher. Native decoding,
 // cache I/O and recognition run independently of the video event thread.
-internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<string> status,
+internal sealed class CaptionSession(PlaybackTrack audio, Action<string> status,
     DiagnosticLog? log = null, long? loadId = null, int? edition = null)
 {
     private const int Window = CaptionCache.WindowSeconds;
@@ -42,9 +41,6 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
     private double _position, _duration;
     private int Current => (int)(Math.Max(0, _position) / Window);
     private bool _waiting = true;
-    private string? _recent;
-    private long _expires;
-    public bool Listen => listen;
     private double _bufferedUntil;
     private int _bufferMisses;
     private long _missingOffset = -1, _lastGrowth, _firstMiss;
@@ -57,25 +53,10 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
     public string? Update(PlaybackSnapshot state, bool seeking, double delay, CaptionTranslation? translation = null)
     {
         Translated = null;
-        bool jumped = (listen || _duration > 0) && Math.Abs(state.Position - delay - _position) > 3;
+        bool jumped = _duration > 0 && Math.Abs(state.Position - delay - _position) > 3;
         _duration = state.Duration;
         _position = state.Position - delay;
         _waiting = seeking || !state.Started || state.Buffering;
-        if (listen)
-        {
-            _waiting |= state.Paused || state.Muted || state.Volume <= 0;
-            if (_waiting || jumped)
-            {
-                _pending?.Cancel();
-                _recent = null;
-                status(state.Muted || state.Volume <= 0 ? "播放器已静音，恢复音量后继续识别" : "等待播放声音…");
-            }
-            string? text = Environment.TickCount64 < _expires ? _recent : null;
-            translation?.Listen(text);
-            if (text != null) Translated = translation?.LiveText;
-            return text;
-        }
-
         double horizon = state.Cache.BufferedUntil(state.Position, state.Duration) ?? 0;
         if (Math.Abs(horizon - _bufferedUntil) > .001) _lastGrowth = Environment.TickCount64;
         _bufferedUntil = horizon;
@@ -119,11 +100,6 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
     public async Task RunAsync(string address, CaptionRecognizer recognizer, CaptionCache? cache, CancellationToken ct,
         MediaSession? media = null)
     {
-        if (listen)
-        {
-            await ListenAsync(recognizer, ct);
-            return;
-        }
         _cache = cache;
         _remote = media?.IsRemote ?? FileLibrary.IsStream(address);
         _shared = media?.HasPlaybackStore == true;
@@ -141,6 +117,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             // Coalesce a growing tail. When playback is paused the last partial
             // window is still recognized, without waiting for a full 12 seconds.
             bool growing = end < Math.Min(start + Window, _duration) && end - from < 4 &&
+                (next > current || end - Math.Max(from, _position) < 2) &&
                 Environment.TickCount64 - _lastGrowth < 850;
             double required = Math.Max(from, _position);
             bool prepared = end > required && media?.AudioBuffer?.Covers(audio, required, end - required, edition) == true;
@@ -289,7 +266,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             log?.Write(DiagnosticEvent.SpeechBufferWait, loadId, audio.Id, audio.FfmpegIndex, offset, length,
                 count: ++_bufferMisses, elapsedMs: Environment.TickCount64 - started, code: (e.InnerException as MpvException)?.ErrorCode);
             if (_bufferMisses >= 8)
-                throw new InvalidDataException("当前播放缓存不足以定位音轨，请改用直接识别播放声音。", e);
+                throw new InvalidDataException("当前播放缓存不足以定位音轨，请等待缓冲后重试。", e);
             status("正在等待播放缓存中的音频…");
             return null;
         }
@@ -308,7 +285,7 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
                 MpvException { ErrorCode: -1 or -13 or -14 or -16 or -17 }) ||
                 failure is FileNotFoundException or DirectoryNotFoundException) throw;
             if (attempt >= MaxReadAttempts)
-                throw new InvalidDataException("连续读取音轨失败，请稍后重试或切换到「直接识别播放声音」。", failure);
+                throw new InvalidDataException("连续读取音轨失败，请稍后重试。", failure);
 
             // Reserve the last attempt for the playhead. While waiting, the
             // dispatcher can still process a seek, a stop or a track change.
@@ -322,56 +299,6 @@ internal sealed class CaptionSession(PlaybackTrack audio, bool listen, Action<st
             return null;
         }
         finally { _readingAudio = false; }
-    }
-
-    internal async Task ListenAsync(CaptionRecognizer recognizer, CancellationToken ct,
-        Func<Action<float[]>, CancellationToken, Task>? source = null)
-    {
-        source ??= CaptionLoopback.CaptureAsync;
-        while (true)
-        {
-            while (_waiting) await Task.Delay(150, ct);
-            using var pending = _pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var token = pending.Token;
-            var blocks = Channel.CreateBounded<float[]>(new BoundedChannelOptions(1)
-            {
-                SingleReader = true,
-                SingleWriter = true,
-                FullMode = BoundedChannelFullMode.DropOldest
-            });
-            status("正在听取播放器声音…");
-            var buffer = new SpeechBuffer();
-            var capture = source(data => buffer.Append(data, block => blocks.Writer.TryWrite(block)), token);
-            try
-            {
-                while (true)
-                {
-                    var available = blocks.Reader.ReadAsync(token).AsTask();
-                    if (await Task.WhenAny(available, capture) == capture)
-                    {
-                        await capture;
-                        throw new InvalidDataException("播放器音频已停止。");
-                    }
-                    var lines = await recognizer.DecodeAsync(await available, token);
-                    token.ThrowIfCancellationRequested();
-                    string text = string.Join(" ", lines.Where(l => l.End > SpeechBuffer.OverlapSeconds).Select(l => l.Text));
-                    if (text.Length != 0)
-                    {
-                        _recent = text;
-                        _expires = Environment.TickCount64 + 4500;
-                    }
-                    status(Format.Join(recognizer.Backend, "正在识别播放器声音"));
-                }
-            }
-            catch (Exception) when (token.IsCancellationRequested) { ct.ThrowIfCancellationRequested(); }
-            finally
-            {
-                _pending = null;
-                pending.Cancel();
-                try { await capture; }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-            }
-        }
     }
 }
 
@@ -404,32 +331,5 @@ internal sealed class CaptionTimeline
         foreach (var line in segment.Lines)
             if (time >= line.Start && time < line.End) return line;
         return null;
-    }
-}
-
-// Leave the previous half-second in the next buffer so a word crossing the cut
-// has context. Under load, the channel keeps only the newest complete block.
-internal sealed class SpeechBuffer
-{
-    public const double OverlapSeconds = .5;
-    private const int Overlap = (int)(CaptionWorker.Rate * OverlapSeconds);
-    private float[] _data = new float[CaptionWorker.Rate * 4];
-    private int _used = Overlap;
-
-    public void Append(ReadOnlySpan<float> samples, Action<float[]> publish)
-    {
-        while (!samples.IsEmpty)
-        {
-            int take = Math.Min(samples.Length, _data.Length - _used);
-            samples[..take].CopyTo(_data.AsSpan(_used));
-            samples = samples[take..];
-            _used += take;
-            if (_used != _data.Length) continue;
-            var ready = _data;
-            _data = new float[ready.Length];
-            ready.AsSpan(^Overlap).CopyTo(_data);
-            _used = Overlap;
-            publish(ready);
-        }
     }
 }

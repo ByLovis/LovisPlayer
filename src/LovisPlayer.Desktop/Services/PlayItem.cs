@@ -196,7 +196,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             if (history?.Interrupted == true && history.Resume > 0 && Media.Resume == 0 && Media.UserData?.Played != true)
                 ResumeAt = history.Resume;
             if (recent.HasValue && app.Settings.ReportProgress) ResumeAt = recent.Value;
-            Ticket = await _client.PrepareAsync(Media, Item.Version, app.Settings.VersionPreference, ct, Item.Streams);
+            Ticket = await _client.PrepareAsync(Media, Item.Version, app.Settings.VersionPreference, ct, Item.Streams,
+                app.Settings.VersionFor(server, Media));
             ct.ThrowIfCancellationRequested();
             if (Ticket.Source.Container?.Equals("iso", StringComparison.OrdinalIgnoreCase) == true && !Ticket.Transcoding)
                 throw new InvalidDataException("远程 ISO 请先挂载为 Windows 共享或下载到本机，再打开镜像。");
@@ -313,7 +314,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         // The auxiliary decoder never gets an HTTP URL. In particular a cache miss
         // is not permission to open a second stream against the media server.
         if (_playbackBytes == null && FileLibrary.IsStream(Address))
-            throw new InvalidDataException("此网络流无法共享音频缓存，请改用直接识别播放声音。");
+            throw new InvalidDataException("此网络流无法共享音频缓存，无法预读音轨。");
         if (AudioBuffer is { } prepared) return prepared.ReadAsync(audio, start, duration, ct, mediaDuration, edition);
         return CaptionAudio.ReadAsync(_playbackBytes == null ? Address : "", audio.Id, audio.FfmpegIndex,
             start, duration, ct, mediaDuration, _playbackBytes, edition);

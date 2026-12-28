@@ -84,6 +84,7 @@ internal static class TrackPickerTests
                 Picker("字幕").SelectedIndex = 4;
                 Check(shell.Page.PlaybackSelection is { VersionId: "original", Streams: { AudioIndex: 2, SubtitleIndex: 9 } },
                     "A manual track did not bind its source.");
+                Check(app.Settings.VersionChoices.Count == 0, "Changing tracks stored an automatic file choice.");
                 Check(Picker("字幕").Text.Contains("外挂") && Picker("音频").Text.Contains("中文"),
                     "The selected language or external marker is missing.");
                 foreach (double width in new[] { 1290d, 852d })
@@ -113,6 +114,15 @@ internal static class TrackPickerTests
                 Picker("版本").SelectedIndex = 1;
                 shell.UpdateLayout();
                 CheckVersionChoice(Picker("版本"), "4K", "25", "Dolby Vision", "DV");
+                var restored = new SettingsStore(root.FullName).Value;
+                var movie = fixture.Movie;
+                var detail = new DetailPlayback(movie, (_, _, _, _) => { });
+                var reopened = new DetailPickers(new MainWindow.PageContent(), detail, restored, () => { }, server,
+                    () => throw new InvalidOperationException("Restoring a choice wrote it back."));
+                reopened.SetTarget(movie, null, default);
+                Check(Named<ComboBox>(reopened, "播放版本")?.SelectedIndex == 1 &&
+                    detail.SourceFor(movie)?.Id == "alternate" && detail.Selection == new DetailSelection(movie.Id, null, false, default),
+                    "A fresh detail page did not restore the saved version as an unpinned default.");
                 Check(Picker("音频").SelectedIndex == 0 && Picker("音频").Items.Count == 2 &&
                     Picker("字幕").SelectedIndex == 0 && Picker("字幕").Items.Count == 2,
                     "The alternate version inherited unrelated tracks.");
@@ -164,7 +174,8 @@ internal static class TrackPickerTests
             }).ToArray()
         };
         var playback = new DetailPlayback(item, (_, _, _, _) => { });
-        var row = new DetailPickers(new MainWindow.PageContent(), playback, new PlayerSettings(), () => { }) { Width = 412 };
+        var row = new DetailPickers(new MainWindow.PageContent(), playback, new PlayerSettings(), () => { },
+            new LibrarySource(), () => { }) { Width = 412 };
         row.SetTarget(item, null, CancellationToken.None);
         shell.Page.Children.Add(row);
         try

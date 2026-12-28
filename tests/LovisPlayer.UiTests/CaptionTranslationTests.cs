@@ -121,23 +121,22 @@ internal static class CaptionTranslationTests
 
             handler.Block = true;
             using var life = new CancellationTokenSource();
-            using var live = new CaptionTranslation(translator, options, "zh-CN", Status, life.Token);
-            live.Listen("obsolete");
+            using var seeking = new CaptionTranslation(translator, options, "zh-CN", Status, life.Token);
+            seeking.Update(0, Window, null);
             await UntilAsync(() => handler.Requests.Count == 5);
             handler.Block = false;
-            for (int i = 0; i < 10; i++) live.Listen("new");
-            await UntilAsync(() => handler.Cancelled == 1 && live.LiveText == "Translated new");
-            live.Listen(null);
-            if (live.LiveText != null || handler.Requests.Count != 6 || failures.Count != 0)
-                throw new InvalidOperationException("Live speech was repeated or survived expiry.");
+            for (int i = 0; i < 10; i++) seeking.Update(2, Window, null, ahead: 0);
+            await UntilAsync(() => handler.Cancelled == 1 && seeking.Lookup(ahead[0]) == "Translated Alice");
+            if (seeking.Lookup(first[0]) != null || handler.Requests.Count != 6 || failures.Count != 0)
+                throw new InvalidOperationException("A seek repeated a translation or retained a cancelled window.");
             handler.Block = true;
-            live.Listen("new");
+            seeking.Update(0, Window, null);
             await UntilAsync(() => handler.Requests.Count == 7);
             life.Cancel();
             await UntilAsync(() => handler.Cancelled == 2);
-            live.Listen("late");
-            if (live.LiveText != null || handler.Requests.Count != 7 || failures.Count != 0)
-                throw new InvalidOperationException("Live speech was published after cancellation.");
+            seeking.Update(0, Window, null);
+            if (seeking.Lookup(ahead[0]) != null || handler.Requests.Count != 7 || failures.Count != 0)
+                throw new InvalidOperationException("Speech translation continued after cancellation.");
 
             handler.Block = false;
             handler.Reject = true;
@@ -148,24 +147,8 @@ internal static class CaptionTranslationTests
             if (handler.Requests.Count != 8 || failures.Count != 1 || failures[0].Contains("fixture-key") ||
                 failed.Lookup(first[0]) != null)
                 throw new InvalidOperationException("Repeated failed requests or leaked service response.");
-
-            // A provider slower than every utterance must not receive requests forever.
-            handler.Reject = false;
-            handler.Block = true;
-            using var slow = new CaptionTranslation(translator, options, "zh-CN", Status, default);
-            for (int i = 0; i < 3; i++)
-            {
-                slow.Listen($"slow {i}");
-                int expected = 9 + i;
-                await UntilAsync(() => handler.Requests.Count == expected);
-            }
-            slow.Listen("superseded");
-            slow.Listen("never dispatched");
-            await UntilAsync(() => handler.Cancelled == 5);
-            if (handler.Requests.Count != 11 || failures.Count != 2 || slow.LiveText != null)
-                throw new InvalidOperationException("Continually superseded live requests did not stop.");
         }
         finally { root.Delete(recursive: true); }
-        Console.WriteLine("PASS  Recognized speech translation, scoped cache, bounded prefetch, live replacement, cancellation and failure.");
+        Console.WriteLine("PASS  Recognized speech translation, scoped cache, bounded prefetch, seek, cancellation and failure.");
     }
 }
