@@ -207,7 +207,7 @@ public partial class MainWindow
         string user = account?.UserName ?? (hasServers ? "当前只显示本机播放记录和文件来源" : "连接 Emby 后可在这里切换服务器和用户");
         var identity = Column(Txt(server, 15, "Text", true), Txt(user, 13, "Body", wrap: true).Space(top: 4));
         identity.VerticalAlignment = VerticalAlignment.Center;
-        var badge = Card(Icon(account != null ? Glyph.User : Glyph.Internet, 18, "Body"), GlassKind.Inset);
+        var badge = Card(Icon(account != null ? Glyph.User : Glyph.Internet, 18, "Body"), GlassKind.Inset, Corners.Control);
         badge.Width = badge.Height = 40;
         var profile = new DockPanel();
         profile.Children.Add(badge.Space(right: 12));

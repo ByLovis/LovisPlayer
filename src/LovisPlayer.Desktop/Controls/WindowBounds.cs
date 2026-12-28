@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
+using System.Windows.Shell;
 
 namespace LovisPlayer.Desktop.Controls;
 
@@ -103,16 +104,42 @@ internal sealed class WindowBounds
     internal void Attach(nint hwnd)
     {
         _hwnd = hwnd;
+        TrackCorners(_owner, hwnd, () => FullScreen);
         HwndSource.FromHwnd(hwnd)?.AddHook(WindowMessage);
         CorrectBounds();
     }
 
-    internal static void SquareVideoCorners(nint hwnd)
+    internal static void SuppressSystemFrame(nint hwnd)
     {
-        // Windows 11. Older DWM versions ignore the unsupported attributes.
+        // WindowChrome owns the native region. Avoid another DWM radius
+        // or a bright border over it, including on a restored video window.
         const int cornerPreference = 33, doNotRound = 1, borderColor = 34, none = -2;
         DwmSetWindowAttribute(hwnd, cornerPreference, doNotRound, sizeof(int));
         DwmSetWindowAttribute(hwnd, borderColor, none, sizeof(int));
+    }
+
+    internal static void TrackCorners(Window window, nint hwnd, Func<bool>? fullScreen = null)
+    {
+        SuppressSystemFrame(hwnd);
+        // Initial placement and DPI changes can leave a zero-glass WindowChrome
+        // without a region. Check the actual HWND after WPF has arranged it.
+        void Sync(bool force = false)
+        {
+            if (IsIconic(hwnd) || fullScreen?.Invoke() == true || IsZoomed(hwnd) ||
+                !PixelRect.GetWindowRect(hwnd, out var bounds) || bounds.Width < 1 || bounds.Height < 1) return;
+            const int complexRegion = 3;
+            if (!force && GetWindowRgnBox(hwnd, out var region) == complexRegion &&
+                region.Width == bounds.Width && region.Height == bounds.Height) return;
+            var dpi = VisualTreeHelper.GetDpi(window);
+            int diameter = (int)Math.Ceiling(2 * Corners.Window * dpi.DpiScaleX);
+            var shape = CreateRoundRectRgn(0, 0, bounds.Width + 1, bounds.Height + 1, diameter, diameter);
+            // The window takes ownership only when SetWindowRgn succeeds.
+            if (shape != 0 && SetWindowRgn(hwnd, shape, true) == 0) DeleteObject(shape);
+        }
+        window.Loaded += (_, _) => Sync();
+        window.SizeChanged += (_, _) => Sync();
+        window.StateChanged += (_, _) => Sync();
+        window.DpiChanged += (_, _) => Sync(force: true);
     }
 
     internal void SetPinned(PixelRect? room)
@@ -200,7 +227,13 @@ internal sealed class WindowBounds
         // Keep WS_MAXIMIZE intact. Do not change width and height separately.
         FullScreen = !FullScreen;
         var target = FullScreen ? display.Screen : IsZoomed(_hwnd) ? display.Work : _restore;
-        if (!target.Apply(_hwnd, redraw: true)) FullScreen = !FullScreen;
+        var chrome = WindowChrome.GetWindowChrome(_owner);
+        chrome.CornerRadius = FullScreen ? default : Corners.ChromeRadius;
+        if (!target.Apply(_hwnd, redraw: true))
+        {
+            FullScreen = !FullScreen;
+            chrome.CornerRadius = FullScreen ? default : Corners.ChromeRadius;
+        }
         ClearFullScreenClip();
     }
 
@@ -208,7 +241,7 @@ internal sealed class WindowBounds
     {
         // WindowChrome re-applies the work area as an HWND region on restore
         // and DWM changes, even if the client already covers the entire monitor.
-        if (FullScreen && IsZoomed(_hwnd) && GetWindowRgnBox(_hwnd, out _) != 0)
+        if (FullScreen && GetWindowRgnBox(_hwnd, out _) != 0)
             SetWindowRgn(_hwnd, 0, true);
     }
 
@@ -327,6 +360,8 @@ internal sealed class WindowBounds
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")] private static extern int GetWindowRgnBox(nint hwnd, out PixelRect rect);
     [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+    [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromRect(in PixelRect rect, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);

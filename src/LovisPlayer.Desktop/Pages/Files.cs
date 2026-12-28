@@ -170,7 +170,7 @@ public partial class MainWindow
             var placeholder = Icon(icon, 18, entry.IsPlayable ? "Body" : "Text");
             if (source.Kind == SourceKind.PikPak && (entry.IsImage || entry.IsVideo))
             {
-                var frame = new Grid { Width = 80, Height = 45, Background = ColorOf("Surface") }.Rounded(6);
+                var frame = new Grid { Width = 80, Height = 45, Background = ColorOf("Surface") }.Rounded(Corners.Control);
                 frame.Children.Add(placeholder);
                 var image = Poster.Cover();
                 image.Tag = placeholder;
@@ -335,7 +335,7 @@ public partial class MainWindow
                 remove.Height = remove.Width = 28;
                 remove.VerticalAlignment = VerticalAlignment.Top;
                 remove.HorizontalAlignment = HorizontalAlignment.Right;
-                var chip = Card(remove, GlassKind.Badge, 7);
+                var chip = Card(remove, GlassKind.Badge, Corners.Control);
                 chip.VerticalAlignment = VerticalAlignment.Top;
                 chip.HorizontalAlignment = HorizontalAlignment.Right;
                 cell.Children.Add(chip.Space(top: 8, right: 8));

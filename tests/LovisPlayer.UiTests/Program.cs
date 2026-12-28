@@ -69,6 +69,7 @@ internal static partial class Program
                 else if (args is ["--open-link"]) await OpenLinkAsync(Console.ReadLine());
                 else if (args is ["--source-threads"]) await SourceThreadChecksAsync();
                 else if (args is ["--speech-settings"]) await SpeechSettingsChecksAsync();
+                else if (args is ["--corners"]) await CornerChecksAsync(Console.ReadLine());
                 else if (args is ["--cache-settings"]) await CacheSettingsChecksAsync();
                 else if (args is ["--cache-limit", "256" or "512" or "1024" or "2048" or "4096" or "8192"])
                     await StreamTranslationAsync(Console.ReadLine(), 4, int.Parse(args[1]), args[0]);

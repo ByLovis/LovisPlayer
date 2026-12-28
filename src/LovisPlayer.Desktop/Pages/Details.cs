@@ -224,7 +224,7 @@ public partial class MainWindow
         var layout = new Grid { VerticalAlignment = VerticalAlignment.Center, RenderTransform = RailSlide };
         layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new());
-        var artwork = new Grid { Background = ColorOf("Lift") }.Rounded(10);
+        var artwork = new Grid { Background = ColorOf("Lift") }.Rounded(Corners.Panel);
         artwork.Children.Add(Icon(item.IsSeries ? Glyph.Series : Glyph.Movie, 32, "Muted"));
         var poster = Poster.Cover();
         RenderOptions.SetBitmapScalingMode(poster, BitmapScalingMode.HighQuality);

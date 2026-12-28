@@ -25,7 +25,7 @@ internal sealed class VideoGlass : IDisposable
     {
         _ui = ui;
         _engine = engine;
-        // Slot indices and corner radii match Assets/VideoGlass.glsl. The last
+        // Slot indices match Assets/VideoGlass.glsl. The last
         // two are the separately scaled format badges inside the Viewbox.
         _panes = [ui.Drawer, ui.Status, ui.Skip, ui.Message, ui.NetworkBadge, ui.PinnedAction,
             ui.BackGlass, ui.WindowActions, ui.PlaybackGroup, ui.VolumeGroup, ui.MediaGroup, ui.ScreenGroup];
@@ -134,7 +134,7 @@ internal sealed class VideoGlass : IDisposable
 
         // glsl-shader-opts retains omitted values. Always zero unused slots,
         // including the ones now completely over a letterbox or pillarbox.
-        var text = new StringBuilder(488);
+        var text = new StringBuilder(640);
         text.Append(CultureInfo.InvariantCulture, $"lv_frame={Pack(v.PictureWidth, v.PictureHeight)},lv_scale={dpi.DpiScaleX:0.####}");
         double badgeScale = dpi.DpiScaleX;
         int clearLeftWidth = v.PictureWidth, clearTop = 0, clearBottom = v.PictureHeight;
@@ -145,6 +145,7 @@ internal sealed class VideoGlass : IDisposable
                 i - _panes.Length < _ui.FormatBadges.Children.Count ?
                 _ui.FormatBadges.Children[i - _panes.Length] as FrameworkElement : null;
             int a = 0, b = 0;
+            double radius = 0;
             if (pane is { IsVisible: true, ActualWidth: > 0, ActualHeight: > 0 })
             {
                 var lo = pane.TranslatePoint(default, _ui.LayerRoot);
@@ -161,13 +162,21 @@ internal sealed class VideoGlass : IDisposable
                     if (i >= _panes.Length) badgeScale = dpi.DpiScaleY * (hi.Y - lo.Y) / pane.ActualHeight;
                     a = Pack(x, y);
                     b = Pack(right, bottom);
+                    // Pass the actual WPF radius in DIP with the layout. This
+                    // also covers separately scaled badges in the Viewbox.
+                    radius = pane switch
+                    {
+                        LiquidGlass glass => glass.Radius,
+                        Border badge => badge.CornerRadius.TopLeft,
+                        _ => 0
+                    };
                     any = true;
                     if (bottom <= v.PictureHeight / 2) clearTop = Math.Max(clearTop, bottom);
                     else if (y >= v.PictureHeight / 2) clearBottom = Math.Min(clearBottom, y);
                     else clearLeftWidth = Math.Max(0, Math.Min(clearLeftWidth, x));
                 }
             }
-            text.Append(CultureInfo.InvariantCulture, $",lv_a{i}={a},lv_b{i}={b}");
+            text.Append(CultureInfo.InvariantCulture, $",lv_a{i}={a},lv_b{i}={b},lv_r{i}={radius:0.####}");
         }
         if (!any) return Off;
         text.Append(CultureInfo.InvariantCulture, $",lv_badge_scale={badgeScale:0.####},lv_free_y={Pack(clearTop, clearBottom)},lv_free_x={clearLeftWidth}");

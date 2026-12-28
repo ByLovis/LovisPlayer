@@ -80,12 +80,13 @@ internal sealed partial class PlayerWindow : Window
         MinHeight = 214;
         _bounds = new(this);
         Content = _host;
-        WindowChrome.SetWindowChrome(this, new() { CaptionHeight = 0, CornerRadius = new(0), ResizeBorderThickness = new(ResizeGrip), GlassFrameThickness = new(0), UseAeroCaptionButtons = false });
+        WindowChrome.SetWindowChrome(this, new() { CaptionHeight = 0, CornerRadius = Corners.ChromeRadius, ResizeBorderThickness = new(ResizeGrip), GlassFrameThickness = new(0), UseAeroCaptionButtons = false });
         Loaded += OnLoaded;
         Closing += OnClosing;
         StateChanged += (_, _) => Reposition();
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(Reposition);
         _ui.SizeChanged += (_, _) => { _ui.Adapt(); PositionPreview(); };
+        _ui.LayerRoot.SizeChanged += (_, _) => FitOverlayCorners();
         _ui.Drawer.IsVisibleChanged += (_, _) => _ui.Adapt();
         _ui.Bottom.IsVisibleChanged += (_, _) => RefreshNetworkBadge();
         _ui.Closing += (_, e) =>
@@ -110,7 +111,6 @@ internal sealed partial class PlayerWindow : Window
         // Raising SourceInitialized can reenter Loaded through WindowChrome.
         _hwnd = new WindowInteropHelper(this).Handle;
         _bounds.Attach(_hwnd);
-        WindowBounds.SquareVideoCorners(_hwnd);
         base.OnSourceInitialized(e);
         HwndSource.FromHwnd(_hwnd)?.AddHook(WindowMessage);
     }
@@ -125,7 +125,7 @@ internal sealed partial class PlayerWindow : Window
         _ui.ShowActivated = ShowActivated;
         _ui.Show();
         _overlayHwnd = new WindowInteropHelper(_ui).Handle;
-        WindowBounds.SquareVideoCorners(_overlayHwnd);
+        WindowBounds.SuppressSystemFrame(_overlayHwnd);
         HwndSource.FromHwnd(_overlayHwnd)?.AddHook(OverlayMessage);
         if (_host.Handle == 0)
         {
@@ -200,9 +200,27 @@ internal sealed partial class PlayerWindow : Window
         if (!_closing) _displayTimer.Start();
     }
 
+    private void FitOverlayCorners()
+    {
+        // The transparent HUD has its own HWND. Leave the native video
+        // swapchain rectangular and clip only the matching overlay surface.
+        var root = _ui.LayerRoot;
+        if (_fullscreen || WindowState == WindowState.Maximized)
+        {
+            root.Clip = null;
+            return;
+        }
+        var rect = new Rect(root.RenderSize);
+        if (root.Clip is RectangleGeometry previous && previous.Rect == rect) return;
+        var clip = new RectangleGeometry(rect, Corners.Window, Corners.Window);
+        clip.Freeze();
+        root.Clip = clip;
+    }
+
     private void Reposition()
     {
         if (_closing || _overlayHwnd == 0 || WindowState == WindowState.Minimized) return;
+        FitOverlayCorners();
         bool restore = WindowState == WindowState.Maximized || _fullscreen;
         _ui.Maximize.Content = restore ? "\uE923" : "\uE922";
         _ui.Full.Content = _fullscreen ? Glyph.Restore : Glyph.Full;

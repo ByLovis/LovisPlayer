@@ -231,7 +231,7 @@ public partial class MainWindow
         string number = $"第 {episode.IndexNumber ?? index + 1} 集";
         string name = string.IsNullOrWhiteSpace(episode.Name) || episode.Name.Replace(" ", "") == number.Replace(" ", "")
             ? number : Format.Join(number, episode.Name);
-        var frame = new Grid { Background = ColorOf("Surface") }.Rounded(10);
+        var frame = new Grid { Background = ColorOf("Surface") }.Rounded(Corners.Panel);
         frame.Children.Add(Icon(Glyph.Series, 24, "Muted"));
         var image = Poster.Cover();
         frame.Children.Add(image);

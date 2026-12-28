@@ -36,7 +36,8 @@ public partial class MainWindow
             foreach (var source in Options.Sources)
             {
                 bool active = source.Key == Emby?.Server.Key;
-                var icon = Card(Icon(SourceIcon(source.Kind), 20, active ? "BrandAccent" : "Body"), GlassKind.Inset, 8);
+                var icon = Card(Icon(SourceIcon(source.Kind), 20, active ? "BrandAccent" : "Body"),
+                    GlassKind.Inset, Corners.Control);
                 icon.Width = icon.Height = 44;
                 var row = new DockPanel();
                 row.Children.Add(icon.Space(right: 16));

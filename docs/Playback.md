@@ -10,7 +10,7 @@ LovisPlayer 面向 Windows x64。播放器把随程序分发的 `libmpv-2.dll` �
 
 主界面和播放器最大化时使用当前显示器的工作区，保留系统任务栏。全屏只覆盖播放器所在的显示器。由最大化进入全屏时，退出后仍是最大化，再按「还原」回到普通窗口。全屏期间移除原来的显示器后，若原位置已完全离开桌面，退出时会把窗口放回可用工作区。
 
-一次切换只提交一个目标矩形，同时处理位置和宽高。先同步原生视频宿主，再重排透明控制层，避免这次重排把旧尺寸写回视频窗口。全屏保持直角，系统恢复窗口和重建窗框时也会核对裁切区域。实现参考 [Windows 的最大化尺寸与位置](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-minmaxinfo)、[WPF 窗框裁切](https://github.com/dotnet/wpf/blob/main/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Shell/WindowChromeWorker.cs#L671-L707) 和 [HwndHost 位置更新](https://github.com/dotnet/wpf/blob/main/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Interop/HwndHost.cs#L505-L544)。
+一次切换只提交一个目标矩形，同时处理位置和宽高。先同步原生视频宿主，再重排透明控制层，避免这次重排把旧尺寸写回视频窗口。普通窗口和置顶窗口按当前显示缩放使用 12 DIP 圆角，透明控制层与原生窗口的轮廓对齐。最大化和全屏保持直角，系统恢复窗口和重建窗框时也会核对裁切区域。实现参考 [Windows 的最大化尺寸与位置](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-minmaxinfo)、[WPF 窗框裁切](https://github.com/dotnet/wpf/blob/main/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Shell/WindowChromeWorker.cs#L671-L707) 和 [HwndHost 位置更新](https://github.com/dotnet/wpf/blob/main/src/Microsoft.DotNet.Wpf/src/PresentationFramework/System/Windows/Interop/HwndHost.cs#L505-L544)。
 
 底部时间轴显示当前时间和总时长，悬停或拖动时保留时间预览。快进、快退和续播时左上角不再重复报时。
 

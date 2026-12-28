@@ -192,7 +192,7 @@ internal static class Poster
 
     internal static Border WatchedMark()
     {
-        var mark = Card(Icon(Glyph.Check, 12, "Accent"), GlassKind.Badge, 5);
+        var mark = Card(Icon(Glyph.Check, 12, "Accent"), GlassKind.Badge, Corners.Small);
         mark.Width = mark.Height = 24;
         mark.HorizontalAlignment = HorizontalAlignment.Right;
         return mark;
@@ -220,7 +220,7 @@ internal static class Poster
 
     public static Button Create(Tile model, ArtCache images, CancellationToken ct, bool wide = false)
     {
-        var frame = new Grid { Background = ColorOf("Surface") }.Rounded(10);
+        var frame = new Grid { Background = ColorOf("Surface") }.Rounded(Corners.Panel);
         frame.Children.Add(Column(Icon(model.Fallback, wide ? 24 : 28, "Muted"),
             new TextBlock
             {
@@ -242,7 +242,8 @@ internal static class Poster
         var badges = new DockPanel { VerticalAlignment = VerticalAlignment.Top, Margin = new(8, 8, 8, 0) };
         if (model.Score.Length > 0)
         {
-            var score = Card(Row(Icon(Glyph.Star, 10, "Star").Space(right: 4), Txt(model.Score, 12, "Star", true)), GlassKind.Badge, 5);
+            var score = Card(Row(Icon(Glyph.Star, 10, "Star").Space(right: 4), Txt(model.Score, 12, "Star", true)),
+                GlassKind.Badge, Corners.Small);
             score.HorizontalAlignment = HorizontalAlignment.Right;
             score.VerticalAlignment = VerticalAlignment.Top;
             score.Padding = new Thickness(6, 4, 6, 4);

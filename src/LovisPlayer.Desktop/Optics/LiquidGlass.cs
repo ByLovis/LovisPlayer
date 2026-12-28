@@ -14,7 +14,7 @@ public sealed class LiquidGlass : Grid
     public static readonly DependencyProperty KindProperty = DependencyProperty.Register(nameof(Kind),
         typeof(GlassKind), typeof(LiquidGlass), new FrameworkPropertyMetadata(GlassKind.Control, Changed));
     public static readonly DependencyProperty RadiusProperty = DependencyProperty.Register(nameof(Radius),
-        typeof(double), typeof(LiquidGlass), new FrameworkPropertyMetadata(10d, Changed));
+        typeof(double), typeof(LiquidGlass), new FrameworkPropertyMetadata(Corners.Control, Changed));
 
     public static void SetAppearance(DependencyObject target, GlassAppearance value) => target.SetValue(AppearanceProperty, value);
     public static GlassAppearance GetAppearance(DependencyObject target) => (GlassAppearance)target.GetValue(AppearanceProperty);

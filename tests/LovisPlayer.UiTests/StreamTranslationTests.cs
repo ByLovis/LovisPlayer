@@ -513,6 +513,8 @@ internal static partial class Program
                 if (actual != (0, 0))
                 {
                     if (actual != bounds) throw new TestFailure("VideoGlass sampled outside the drawer bounds.");
+                    if (Slot("lv_r0=") != ui.Drawer.Radius)
+                        throw new TestFailure("Drawer shader radius differs from the visible glass.");
                     if (sliding) moving++;
                     else if (timer.ElapsedMilliseconds >= 220) settled++;
                 }

@@ -53,8 +53,8 @@ internal static class DanmakuBadgeTests
             var view = new Size(196, 124);
             double top = 68;
             var badge = new Rect(24, top, 72, Math.Round(22 * scale) / scale);
-            var drawer = new Rect(106, 18, 74, 96);
-            var cutouts = new DanmakuCutouts(drawer, badge, 6);
+            var drawer = new Rect(108, 20, 72, 96);
+            var cutouts = new DanmakuCutouts(drawer, badge, Corners.Small, Corners.Panel);
             var clip = cutouts.Clip(view)!;
             int width = (int)(view.Width * scale), height = (int)(view.Height * scale);
             // Rasterize a completely filled comment plane. Even a single missing
@@ -76,22 +76,23 @@ internal static class DanmakuBadgeTests
                     for (int x = (int)area.Left; x < (int)area.Right; x++)
                         if (++coverage[y * width + x] > 1)
                             throw new InvalidOperationException("Overlapping native clips would double the opacity.");
-            for (int y = (int)(badge.Top * scale) - 2; y < Math.Round(badge.Bottom * scale) + 2; y++)
-                for (int x = (int)(badge.Left * scale) - 2; x < (int)(badge.Right * scale) + 2; x++)
-                {
-                    double dx = Math.Max(0, Math.Abs(x + .5 - (badge.Left + badge.Width / 2) * scale) - (badge.Width / 2 - 6) * scale);
-                    double dy = Math.Max(0, Math.Abs(y + .5 - (badge.Top + badge.Height / 2) * scale) - (badge.Height / 2 - 6) * scale);
-                    double distance = Math.Sqrt(dx * dx + dy * dy) - 6 * scale;
-                    int index = y * width + x;
-                    // WPF shades a fractional boundary, while native rectangular
-                    // clips are snapped to physical pixel edges.
-                    bool native = coverage[index] == 1, fallback = wpf[4 * index + 3] >= 128;
-                    if (Math.Abs(distance) > .001 && native != (distance > 0) ||
-                        Math.Abs(distance) > .8 && fallback != (distance > 0))
-                        throw new InvalidOperationException($"Corner mismatch at {scale:P0}, {x},{y}. Native {native}, WPF {fallback}, distance {distance:F3}.");
-                    pixels++;
-                }
+            foreach (var (pane, radius) in new[] { (badge, Corners.Small), (drawer, Corners.Panel) })
+                for (int y = (int)(pane.Top * scale) - 2; y < Math.Round(pane.Bottom * scale) + 2; y++)
+                    for (int x = (int)(pane.Left * scale) - 2; x < (int)(pane.Right * scale) + 2; x++)
+                    {
+                        double dx = Math.Max(0, Math.Abs(x + .5 - (pane.Left + pane.Width / 2) * scale) - (pane.Width / 2 - radius) * scale);
+                        double dy = Math.Max(0, Math.Abs(y + .5 - (pane.Top + pane.Height / 2) * scale) - (pane.Height / 2 - radius) * scale);
+                        double distance = Math.Sqrt(dx * dx + dy * dy) - radius * scale;
+                        int index = y * width + x;
+                        // WPF shades a fractional boundary, while native rectangular
+                        // clips are snapped to physical pixel edges.
+                        bool native = coverage[index] == 1, fallback = wpf[4 * index + 3] >= 128;
+                        if (Math.Abs(distance) > .001 && native != (distance > 0) ||
+                            Math.Abs(distance) > .8 && fallback != (distance > 0))
+                            throw new InvalidOperationException($"Corner mismatch at {scale:P0}, {x},{y}. Native {native}, WPF {fallback}, distance {distance:F3}.");
+                        pixels++;
+                    }
         }
-        Console.WriteLine($"PASS  Rounded speed cutout across 8 DPI scales, {pixels:N0} pixels, disjoint native bands and WPF alpha.");
+        Console.WriteLine($"PASS  Rounded speed and drawer cutouts across 8 DPI scales, {pixels:N0} pixels, disjoint native bands and WPF alpha.");
     }
 }

@@ -21,7 +21,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ToolTip">
-          <controls:GlassBorder Kind="Drawer" Padding="12,8" CornerRadius="8">
+          <controls:GlassBorder Kind="Drawer" Padding="12,8" CornerRadius="{x:Static controls:Corners.ControlRadius}">
             <ContentPresenter/>
           </controls:GlassBorder>
         </ControlTemplate>
@@ -35,8 +35,8 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Control">
-          <Border CornerRadius="8" BorderThickness="1" BorderBrush="#C0000000">
-            <Border CornerRadius="7" BorderThickness="1.5" BorderBrush="#F2FFFFFF"/>
+          <Border CornerRadius="{x:Static controls:Corners.ControlRadius}" BorderThickness="1" BorderBrush="#C0000000">
+            <Border CornerRadius="{x:Static controls:Corners.FocusInset}" BorderThickness="1.5" BorderBrush="#F2FFFFFF"/>
           </Border>
         </ControlTemplate>
       </Setter.Value>
@@ -59,9 +59,9 @@
       <Setter.Value>
         <ControlTemplate TargetType="Button">
           <Grid>
-            <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="8"
+            <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{x:Static controls:Corners.ControlRadius}"
                     BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"/>
-            <Border x:Name="Hover" Background="Transparent" CornerRadius="8"/>
+            <Border x:Name="Hover" Background="Transparent" CornerRadius="{x:Static controls:Corners.ControlRadius}"/>
             <ContentPresenter x:Name="Presenter" Margin="{TemplateBinding Padding}" RecognizesAccessKey="False"
               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
               VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
@@ -81,8 +81,8 @@
   </Style>
   <ControlTemplate x:Key="GlassButton" TargetType="Button">
     <Grid Background="Transparent">
-      <controls:LiquidGlass x:Name="Optic" Radius="10" IsHitTestVisible="False"/>
-      <Border x:Name="Feedback" IsHitTestVisible="False" CornerRadius="10"/>
+      <controls:LiquidGlass x:Name="Optic" Radius="{x:Static controls:Corners.Control}" IsHitTestVisible="False"/>
+      <Border x:Name="Feedback" IsHitTestVisible="False" CornerRadius="{x:Static controls:Corners.ControlRadius}"/>
       <ContentPresenter Margin="{TemplateBinding Padding}" RecognizesAccessKey="False"
                         HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                         VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
@@ -171,7 +171,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Border x:Name="Panel" CornerRadius="8" Background="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          <Border x:Name="Panel" CornerRadius="{x:Static controls:Corners.ControlRadius}" Background="Transparent" BorderThickness="1"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Panel" Property="Background" Value="{DynamicResource Fog}"/></Trigger>
             <MultiTrigger>
@@ -202,8 +202,8 @@
         <ControlTemplate TargetType="Button">
           <Grid Background="Transparent">
             <Grid Width="32" Height="32" IsHitTestVisible="False">
-              <controls:GlassBorder Kind="QuickPlay" CornerRadius="8"/>
-              <Border x:Name="Light" CornerRadius="8"/>
+              <controls:GlassBorder Kind="QuickPlay" CornerRadius="{x:Static controls:Corners.ControlRadius}"/>
+              <Border x:Name="Light" CornerRadius="{x:Static controls:Corners.ControlRadius}"/>
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Grid>
           </Grid>
@@ -230,7 +230,7 @@
         <ControlTemplate TargetType="Button">
           <Grid Background="{TemplateBinding Background}">
             <ContentPresenter Margin="{TemplateBinding Padding}"/>
-            <Border x:Name="Glow" CornerRadius="10" IsHitTestVisible="False"/>
+            <Border x:Name="Glow" CornerRadius="{x:Static controls:Corners.PanelRadius}" IsHitTestVisible="False"/>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Glow" Property="Background" Value="#0EFFFFFF"/></Trigger>
@@ -254,9 +254,9 @@
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Grid Background="Transparent">
-            <controls:LiquidGlass Kind="Inset" Radius="10" IsHitTestVisible="False"/>
+            <controls:LiquidGlass Kind="Inset" Radius="{x:Static controls:Corners.Control}" IsHitTestVisible="False"/>
             <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
-            <Border x:Name="Focus" CornerRadius="10" BorderThickness="1" IsHitTestVisible="False"/>
+            <Border x:Name="Focus" CornerRadius="{x:Static controls:Corners.ControlRadius}" BorderThickness="1" IsHitTestVisible="False"/>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -281,9 +281,9 @@
       <Setter.Value>
         <ControlTemplate TargetType="PasswordBox">
           <Grid Background="Transparent">
-            <controls:LiquidGlass Kind="Inset" Radius="10" IsHitTestVisible="False"/>
+            <controls:LiquidGlass Kind="Inset" Radius="{x:Static controls:Corners.Control}" IsHitTestVisible="False"/>
             <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
-            <Border x:Name="Focus" CornerRadius="10" BorderThickness="1" IsHitTestVisible="False"/>
+            <Border x:Name="Focus" CornerRadius="{x:Static controls:Corners.ControlRadius}" BorderThickness="1" IsHitTestVisible="False"/>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -346,7 +346,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ComboBoxItem">
-          <Border x:Name="Item" CornerRadius="6" Background="Transparent" Padding="{TemplateBinding Padding}">
+          <Border x:Name="Item" CornerRadius="{x:Static controls:Corners.SmallRadius}" Background="Transparent" Padding="{TemplateBinding Padding}">
             <ContentPresenter/>
           </Border>
           <ControlTemplate.Triggers>
@@ -376,8 +376,8 @@
               <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
                   <Grid Background="Transparent">
-                    <controls:LiquidGlass Kind="Control" Radius="10" IsHitTestVisible="False"/>
-                    <Border Name="Feedback" CornerRadius="10" IsHitTestVisible="False"/>
+                    <controls:LiquidGlass Kind="Control" Radius="{x:Static controls:Corners.Control}" IsHitTestVisible="False"/>
+                    <Border Name="Feedback" CornerRadius="{x:Static controls:Corners.ControlRadius}" IsHitTestVisible="False"/>
                   </Grid>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Feedback" Property="Background" Value="#10FFFFFF"/></Trigger>
@@ -391,7 +391,7 @@
               <TextBlock Text="&#xE70D;" FontFamily="{DynamicResource Symbols}" Foreground="{DynamicResource Body}" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
             </Grid>
             <Popup Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}" Focusable="False">
-              <controls:GlassBorder Kind="Drawer" Margin="0,4" CornerRadius="10" Padding="4"
+              <controls:GlassBorder Kind="Drawer" Margin="0,4" CornerRadius="{x:Static controls:Corners.PanelRadius}" Padding="4"
                       MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
               </controls:GlassBorder>
@@ -497,7 +497,7 @@
                     <ControlTemplate TargetType="Thumb">
                       <!-- Only fade the visual. The full thumb remains a drag target. -->
                       <Grid Background="Transparent">
-                        <Border Name="Cap" CornerRadius="8" Opacity="0" Background="{TemplateBinding Background}"/>
+                        <Border Name="Cap" CornerRadius="{x:Static controls:Corners.ControlRadius}" Opacity="0" Background="{TemplateBinding Background}"/>
                       </Grid>
                       <ControlTemplate.Triggers>
                         <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Slider}}" Value="True">

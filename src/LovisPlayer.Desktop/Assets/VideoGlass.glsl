@@ -18,6 +18,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r0
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a1
 //!TYPE DYNAMIC int
 0
@@ -25,6 +29,10 @@
 //!PARAM lv_b1
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r1
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_a2
 //!TYPE DYNAMIC int
@@ -34,6 +42,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r2
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a3
 //!TYPE DYNAMIC int
 0
@@ -41,6 +53,10 @@
 //!PARAM lv_b3
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r3
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_a4
 //!TYPE DYNAMIC int
@@ -50,6 +66,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r4
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a5
 //!TYPE DYNAMIC int
 0
@@ -57,6 +77,10 @@
 //!PARAM lv_b5
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r5
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_a6
 //!TYPE DYNAMIC int
@@ -66,6 +90,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r6
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a7
 //!TYPE DYNAMIC int
 0
@@ -73,6 +101,10 @@
 //!PARAM lv_b7
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r7
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_a8
 //!TYPE DYNAMIC int
@@ -82,6 +114,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r8
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a9
 //!TYPE DYNAMIC int
 0
@@ -89,6 +125,10 @@
 //!PARAM lv_b9
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r9
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_a10
 //!TYPE DYNAMIC int
@@ -98,6 +138,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r10
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a11
 //!TYPE DYNAMIC int
 0
@@ -105,6 +149,10 @@
 //!PARAM lv_b11
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r11
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_a12
 //!TYPE DYNAMIC int
@@ -114,6 +162,10 @@
 //!TYPE DYNAMIC int
 0
 
+//!PARAM lv_r12
+//!TYPE DYNAMIC float
+0.0
+
 //!PARAM lv_a13
 //!TYPE DYNAMIC int
 0
@@ -121,6 +173,10 @@
 //!PARAM lv_b13
 //!TYPE DYNAMIC int
 0
+
+//!PARAM lv_r13
+//!TYPE DYNAMIC float
+0.0
 
 //!PARAM lv_free_y
 //!TYPE DYNAMIC int
@@ -135,7 +191,8 @@
 //!DESC LovisPlayer video glass
 //!WHEN lv_frame
 
-// Each uniform holds two signed pixel coordinates relative to the picture.
+// Each a/b pair holds the pixel bounds relative to the picture. The r
+// uniform is the WPF radius in DIP, scaled with the rest of the pane.
 // Rectangles may extend into the letterbox. No pixels leave the video device.
 vec2 lv_point(int p)
 {
@@ -188,20 +245,20 @@ vec4 hook()
     float r;
     float scale = lv_scale;
     bool drawer = lv_contains(p, lv_a0, lv_b0);
-    if (drawer) { a = lv_a0; b = lv_b0; r = 12.0; }
-    else if (lv_contains(p, lv_a1, lv_b1)) { a = lv_a1; b = lv_b1; r = 12.0; } // Status
-    else if (lv_contains(p, lv_a2, lv_b2)) { a = lv_a2; b = lv_b2; r = 12.0; } // Skip
-    else if (lv_contains(p, lv_a3, lv_b3)) { a = lv_a3; b = lv_b3; r = 10.0; } // Message
-    else if (lv_contains(p, lv_a4, lv_b4)) { a = lv_a4; b = lv_b4; r = 6.0; } // Network
-    else if (lv_contains(p, lv_a5, lv_b5)) { a = lv_a5; b = lv_b5; r = 10.0; } // Pinned
-    else if (lv_contains(p, lv_a6, lv_b6)) { a = lv_a6; b = lv_b6; r = 12.0; } // Back
-    else if (lv_contains(p, lv_a7, lv_b7)) { a = lv_a7; b = lv_b7; r = 12.0; } // Title
-    else if (lv_contains(p, lv_a8, lv_b8)) { a = lv_a8; b = lv_b8; r = 12.0; } // Playback
-    else if (lv_contains(p, lv_a9, lv_b9)) { a = lv_a9; b = lv_b9; r = 12.0; } // Volume
-    else if (lv_contains(p, lv_a10, lv_b10)) { a = lv_a10; b = lv_b10; r = 12.0; } // Media
-    else if (lv_contains(p, lv_a11, lv_b11)) { a = lv_a11; b = lv_b11; r = 12.0; } // Screen
-    else if (lv_contains(p, lv_a12, lv_b12)) { a = lv_a12; b = lv_b12; r = 6.0; scale = lv_badge_scale; } // Video format
-    else if (lv_contains(p, lv_a13, lv_b13)) { a = lv_a13; b = lv_b13; r = 6.0; scale = lv_badge_scale; } // Audio format
+    if (drawer) { a = lv_a0; b = lv_b0; r = lv_r0; }
+    else if (lv_contains(p, lv_a1, lv_b1)) { a = lv_a1; b = lv_b1; r = lv_r1; } // Status
+    else if (lv_contains(p, lv_a2, lv_b2)) { a = lv_a2; b = lv_b2; r = lv_r2; } // Skip
+    else if (lv_contains(p, lv_a3, lv_b3)) { a = lv_a3; b = lv_b3; r = lv_r3; } // Message
+    else if (lv_contains(p, lv_a4, lv_b4)) { a = lv_a4; b = lv_b4; r = lv_r4; } // Network
+    else if (lv_contains(p, lv_a5, lv_b5)) { a = lv_a5; b = lv_b5; r = lv_r5; } // Pinned
+    else if (lv_contains(p, lv_a6, lv_b6)) { a = lv_a6; b = lv_b6; r = lv_r6; } // Back
+    else if (lv_contains(p, lv_a7, lv_b7)) { a = lv_a7; b = lv_b7; r = lv_r7; } // Title
+    else if (lv_contains(p, lv_a8, lv_b8)) { a = lv_a8; b = lv_b8; r = lv_r8; } // Playback
+    else if (lv_contains(p, lv_a9, lv_b9)) { a = lv_a9; b = lv_b9; r = lv_r9; } // Volume
+    else if (lv_contains(p, lv_a10, lv_b10)) { a = lv_a10; b = lv_b10; r = lv_r10; } // Media
+    else if (lv_contains(p, lv_a11, lv_b11)) { a = lv_a11; b = lv_b11; r = lv_r11; } // Screen
+    else if (lv_contains(p, lv_a12, lv_b12)) { a = lv_a12; b = lv_b12; r = lv_r12; scale = lv_badge_scale; } // Video format
+    else if (lv_contains(p, lv_a13, lv_b13)) { a = lv_a13; b = lv_b13; r = lv_r13; scale = lv_badge_scale; } // Audio format
     else return HOOKED_tex(HOOKED_pos);
     return lv_glass(p, a, b, r, scale, drawer);
 }

@@ -11,6 +11,7 @@ internal partial class PlayerOverlay : Window
     public PlayerOverlay()
     {
         InitializeComponent();
+        HoverImage.Rounded(Corners.Control);
         PanelLight = new PointerLight(Hover);
         LayerRoot.Children.Add(PanelLight);
         PanelLight.Attach(this);
@@ -179,20 +180,24 @@ internal partial class PlayerOverlay : Window
 
     private void ClipComments()
     {
-        Rect drawer = Drawer.Visibility != Visibility.Visible || Drawer.ActualHeight <= 0 ? Rect.Empty :
-            new Rect(ActualWidth - Drawer.Margin.Right - Drawer.Width, ActualHeight - Drawer.Margin.Bottom - Drawer.ActualHeight,
-                Drawer.Width, Drawer.ActualHeight);
+        // Match the layout-rounded HUD even before the next arrange pass.
+        // In particular, 22 DIP lands on a half-pixel at 125% and 175%.
+        var dpi = VisualTreeHelper.GetDpi(this);
+        static double Snap(double n, double scale) => Math.Round(n * scale) / scale;
+        Rect drawer = Rect.Empty;
+        if (Drawer.Visibility == Visibility.Visible && Drawer.ActualHeight > 0)
+        {
+            double width = Snap(Drawer.Width, dpi.DpiScaleX);
+            drawer = new Rect(ActualWidth - Snap(Drawer.Margin.Right, dpi.DpiScaleX) - width,
+                ActualHeight - Snap(Drawer.Margin.Bottom, dpi.DpiScaleY) - Drawer.ActualHeight, width, Drawer.ActualHeight);
+        }
         Rect speed = Rect.Empty;
         if (NetworkBadge.Visibility == Visibility.Visible)
         {
-            // Match the layout-rounded HUD even before the next arrange pass.
-            // In particular, 22 DIP lands on a half-pixel at 125% and 175%.
-            var dpi = VisualTreeHelper.GetDpi(this);
-            static double Snap(double n, double scale) => Math.Round(n * scale) / scale;
             speed = new Rect(Snap(NetworkBadge.Margin.Left, dpi.DpiScaleX), Snap(NetworkBadge.Margin.Top, dpi.DpiScaleY),
                 Snap(NetworkBadge.Width, dpi.DpiScaleX), Snap(NetworkBadge.Height, dpi.DpiScaleY));
         }
-        Danmaku.SetExclusions(drawer, speed, NetworkBadge.CornerRadius.TopLeft);
+        Danmaku.SetExclusions(drawer, speed, NetworkBadge.CornerRadius.TopLeft, Drawer.Radius);
     }
 
     private void PlaceMessage()

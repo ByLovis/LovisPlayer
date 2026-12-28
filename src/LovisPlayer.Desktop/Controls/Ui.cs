@@ -94,10 +94,10 @@ internal static class Ui
         return dock;
     }
 
-    public static GlassBorder Card(UIElement child, GlassKind kind = GlassKind.Panel, double radius = 10, double padding = 0) =>
+    public static GlassBorder Card(UIElement child, GlassKind kind = GlassKind.Panel, double radius = Corners.Panel, double padding = 0) =>
         new() { Kind = kind, CornerRadius = new(radius), Padding = new(padding), Child = child };
 
-    public static T Rounded<T>(this T panel, double radius = 8) where T : FrameworkElement
+    public static T Rounded<T>(this T panel, double radius = Corners.Panel) where T : FrameworkElement
     {
         panel.SizeChanged += (_, _) => panel.Clip = new RectangleGeometry(
             new Rect(0, 0, panel.ActualWidth, panel.ActualHeight), radius, radius);
@@ -131,7 +131,7 @@ internal static class Ui
     // focused or selected command layered over it.
     public static LiquidGlass Toolbar(FrameworkElement commands, HorizontalAlignment align)
     {
-        var bar = new LiquidGlass { Kind = GlassKind.Panel, Radius = 12, HorizontalAlignment = align };
+        var bar = new LiquidGlass { Kind = GlassKind.Panel, Radius = Corners.Panel, HorizontalAlignment = align };
         bar.Children.Add(commands.Space(4, 4, 4, 4));
         return bar;
     }
@@ -145,7 +145,7 @@ internal static class Ui
 
     public static GlassBorder Pill(string label, GlassKind kind = GlassKind.Badge, string color = "Text")
     {
-        var badge = Card(Txt(label, 11.5, color, true), kind, 5);
+        var badge = Card(Txt(label, 11.5, color, true), kind, Corners.Small);
         badge.Padding = new(8, 3, 8, 3);
         badge.HorizontalAlignment = HorizontalAlignment.Left;
         badge.VerticalAlignment = VerticalAlignment.Center;

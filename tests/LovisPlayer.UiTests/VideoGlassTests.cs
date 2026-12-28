@@ -247,8 +247,9 @@ internal static class VideoGlassTests
             ui.BadgeSlot.MaxHeight = 20;
             ui.BadgeSlot.Margin = new(0, 245, 76, 0);
             panel.Children.Clear();
-            var video = new GlassBorder { Kind = GlassKind.Badge, Width = 177, Height = 40, CornerRadius = new(6) };
-            var audio = new GlassBorder { Kind = GlassKind.Badge, Width = 175, Height = 40, CornerRadius = new(6), Margin = new(16, 0, 0, 0) };
+            // Deliberately use two different corners to catch a hardcoded badge radius.
+            var video = new GlassBorder { Kind = GlassKind.Badge, Width = 177, Height = 40, CornerRadius = Corners.SmallRadius };
+            var audio = new GlassBorder { Kind = GlassKind.Badge, Width = 175, Height = 40, CornerRadius = Corners.ControlRadius, Margin = new(16, 0, 0, 0) };
             panel.Children.Add(video);
             panel.Children.Add(audio);
             // Hold the badges independently of the normal three-second timeout.
@@ -260,13 +261,18 @@ internal static class VideoGlassTests
             var transform = panel.TransformToAncestor(ui.LayerRoot);
             double scale = transform.Transform(new Point(0, 1)).Y - transform.Transform(default).Y;
             double expected = scale * VisualTreeHelper.GetDpi(ui).DpiScaleY;
-            const string key = "lv_badge_scale=";
-            var option = (await engine.GetAsync("glsl-shader-opts") ?? "").Split(',').Select(s => s.Trim())
-                .FirstOrDefault(s => s.StartsWith(key, StringComparison.Ordinal));
-            if (scale is <= 0 or >= .8 || option == null ||
-                !double.TryParse(option.AsSpan(key.Length), CultureInfo.InvariantCulture, out double actual) ||
-                Math.Abs(actual - expected) > .0001)
-                throw new InvalidOperationException($"Scaled badge DPI mismatch: {option}, expected {expected:F4}.");
+            var options = (await engine.GetAsync("glsl-shader-opts") ?? "").Split(',', StringSplitOptions.TrimEntries);
+            double Parameter(string key)
+            {
+                var option = options.FirstOrDefault(s => s.StartsWith(key, StringComparison.Ordinal));
+                if (option == null || !double.TryParse(option.AsSpan(key.Length), CultureInfo.InvariantCulture, out double value))
+                    throw new InvalidOperationException($"Missing video glass parameter {key}.");
+                return value;
+            }
+            if (scale is <= 0 or >= .8 || Math.Abs(Parameter("lv_badge_scale=") - expected) > .0001)
+                throw new InvalidOperationException($"Scaled badge DPI mismatch, expected {expected:F4}.");
+            if (Parameter("lv_r12=") != video.CornerRadius.TopLeft || Parameter("lv_r13=") != audio.CornerRadius.TopLeft)
+                throw new InvalidOperationException("Scaled badge lens radii diverged from their WPF surfaces.");
             if (CheckRegions(plain, frame, ui, "scaled badges", video, audio).Contains(0))
                 throw new InvalidOperationException("A scaled format badge did not refract the reference chart.");
         }
