@@ -30,6 +30,7 @@ public sealed class FileResource(string address, IReadOnlyDictionary<string, str
     public string Address { get; } = address;
     public IReadOnlyDictionary<string, string> Headers { get; } = headers ?? ReadOnlyDictionary<string, string>.Empty;
     internal Func<CancellationToken, Task<Uri>>? Renew { get; init; }
+    public bool Transcoded { get; init; }
     public bool RequiresRelay => Renew != null || Headers.Count != 0;
 }
 

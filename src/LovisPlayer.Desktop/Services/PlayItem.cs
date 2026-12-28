@@ -83,6 +83,11 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     internal bool HasPlaybackStore => _playbackBytes != null;
     internal bool HasPlaybackBuffer => _playbackBytes is { Length: > 0 };
     private PlaybackBytes NewBuffer() => _playbackBytes = new(Math.Clamp(app.Settings.Player.CacheLimitMiB + 16, 32, 96));
+    public int PlaybackThreads { get; private set; } = 1;
+    public int ParallelPeak => _relay?.ParallelPeak ?? 0;
+    public int ParallelCompleted => _relay?.ParallelCompleted ?? 0;
+    public bool ParallelFallback => _relay?.ParallelFallback == true;
+    public string? ParallelReason => _relay?.ParallelReason;
     public long? Received => _relayedMedia ? _relay?.MediaBytesReceived : null;
     private bool _relayedMedia;
     public long PreloadedBytes => _relay?.PreloadedBytes ?? 0;
@@ -93,8 +98,9 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             ? _relay.PreloadAsync(Address, budget, defer, ct)
             : Task.FromResult(0L);
 
-    public async Task PrepareAsync(CancellationToken ct)
+    public async Task PrepareAsync(CancellationToken ct, int? playbackThreads = null)
     {
+        PlaybackThreads = Math.Clamp(playbackThreads ?? Item.Source?.PlaybackThreads ?? 1, 1, LibrarySource.MaxPlaybackThreads);
         var history = app.Settings.History.FirstOrDefault(x => x.Key == Item.Key);
         ResumeAt = history?.Resume ?? 0;
         if (Item.Source is { Kind: SourceKind.Emby } server)
@@ -115,7 +121,9 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
                 throw new InvalidDataException("远程 ISO 请先挂载为 Windows 共享或下载到本机，再打开镜像。");
             _relay = app.CreateRelay();
             string? extension = Ticket.Transcoding ? "m3u8" : Ticket.Source.Container?.Split(',').FirstOrDefault();
-            Address = _relay.Register(Ticket.Media, extension, playbackBytes: Ticket.Transcoding ? null : NewBuffer());
+            if (Ticket.Transcoding) PlaybackThreads = 1;
+            Address = _relay.Register(Ticket.Media, extension, playbackBytes: Ticket.Transcoding ? null : NewBuffer(),
+                playbackThreads: PlaybackThreads);
             foreach (var ext in Ticket.Subtitles)
                 Subtitles.Add(new(_relay.Register(ext.Media, ext.Extension, subtitle: true), ext.Label, ext.Language, ext.Default, ext.Index));
         }
@@ -183,9 +191,11 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         bool share = !subtitle && Uri.TryCreate(file.Address, UriKind.Absolute, out var uri) &&
             Endpoints.IsWeb(uri) && !FileLibrary.IsPlaylist(uri.AbsolutePath) &&
             !uri.AbsolutePath.EndsWith(".mpd", StringComparison.OrdinalIgnoreCase);
+        if (!subtitle && (!share || file.Transcoded)) PlaybackThreads = 1;
         if (!share && !file.RequiresRelay) return file.Address;
         _relay ??= app.CreateRelay();
-        return _relay.RegisterFile(file, Path.GetExtension(originalPath), subtitle, playbackBytes: share ? NewBuffer() : null);
+        return _relay.RegisterFile(file, Path.GetExtension(originalPath), subtitle, playbackBytes: share ? NewBuffer() : null,
+            playbackThreads: share ? PlaybackThreads : 1);
     }
 
     public DanmuQuery? CommentQuery(bool allowFileNames)

@@ -23,6 +23,9 @@ internal static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // This opt-in check uses the desktop account. Keep failures out of the WPF
+        // harness's exception/stack reporter, and never fall through to fixture tests.
+        if (args is ["--live-pikpak", ..]) return LivePikPakTests.RunAsync(args).GetAwaiter().GetResult();
         var wpf = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         foreach (var name in new[] { "Colors", "Controls" })
             wpf.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -64,6 +67,7 @@ internal static partial class Program
                 else if (args is ["--live-captions", _, _, _] or ["--live-captions", _, _, _, "--capture", _])
                     await LiveCaptionTests.RunAsync(args[1], args[2], args[3]);
                 else if (args is ["--open-link"]) await OpenLinkAsync(Console.ReadLine());
+                else if (args is ["--source-threads"]) await SourceThreadChecksAsync();
                 else if (args is ["--stream-translation", _, _, "--speech" or "--speech-ahead" or "--emby-audio", var speechModel])
                     await StreamTranslationAsync(Console.ReadLine(), int.Parse(args[1]), int.Parse(args[2]), args[3], speechModel);
                 else if (args is ["--stream-translation", _, _] or ["--stream-translation", _, _, "--sidecar" or "--advance" or "--emby"])

@@ -1,3 +1,4 @@
+using System.Windows.Automation;
 using Microsoft.Win32;
 
 namespace LovisPlayer.Desktop;
@@ -12,6 +13,20 @@ public partial class MainWindow
         SourceKind.Playlist => Glyph.List,
         _ => Glyph.Folder
     };
+
+    private const string PlaybackThreadsHelp = "仅支持分段读取的 HTTP(S) 原文件可使用多线程。HLS 和转码视频使用单线程。";
+
+    private static ComboBox PlaybackThreadPicker(LibrarySource? source, Action<int> change)
+    {
+        var picker = Choices(Enumerable.Range(1, LibrarySource.MaxPlaybackThreads).Select(n => $"{n} 线程"),
+            (source?.PlaybackThreads ?? 1) - 1, index => change(index + 1));
+        AutomationProperties.SetName(picker, "播放线程数");
+        AutomationProperties.SetHelpText(picker, PlaybackThreadsHelp);
+        return picker;
+    }
+
+    private static void AddPlaybackThreads(Sheet dialog, LibrarySource? source, Action<int> change) =>
+        dialog.Body.Children.Add(Labeled("播放线程数", PlaybackThreadPicker(source, change), PlaybackThreadsHelp));
 
     private void ShowSources()
     {
@@ -33,6 +48,16 @@ public partial class MainWindow
                 row.Children.Add(label);
                 var actions = Row();
                 if (active) actions.Children.Add(Pill("当前服务器", GlassKind.Inset).Space(right: 12));
+                if (source.Kind != SourceKind.Folder)
+                {
+                    var threads = PlaybackThreadPicker(source, value =>
+                    {
+                        source.PlaybackThreads = value;
+                        _app.Save();
+                    });
+                    threads.ToolTip = "播放线程数 · 下次播放时生效\n" + PlaybackThreadsHelp;
+                    actions.Children.Add(threads.Space(right: 12));
+                }
                 actions.Children.Add(Btn(source.Kind == SourceKind.Emby && !active ? "切换" : "打开", () => OpenSource(source)));
                 var edit = source.Kind == SourceKind.PikPak ? Btn("重新授权", () => Edit(source), "SoftAction") :
                     Symbol(Glyph.Edit, source.Kind == SourceKind.Emby ? "重新登录" : "编辑", () => Edit(source));
@@ -107,6 +132,9 @@ public partial class MainWindow
         Warn();
         address.TextChanged += (_, _) => Warn();
         dialog.Body.Children.Add(insecure);
+        // Adding an account can resolve to an existing source. Keep its preference unless explicitly changed.
+        int? playbackThreads = null;
+        AddPlaybackThreads(dialog, previous, value => playbackThreads = value);
         dialog.Hint("只保存当前 Windows 用户加密的登录令牌。");
         LibrarySource? connected = null;
         dialog.Submit("登录", async ct =>
@@ -127,6 +155,7 @@ public partial class MainWindow
                 connected = match;
             }
             else connected = result;
+            if (playbackThreads is int count) connected.PlaybackThreads = count;
         });
         dialog.Loaded += (_, _) => { if (previous == null) address.Focus(); else secret.Focus(); };
         bool ok = dialog.ShowDialog() == true;
@@ -290,6 +319,8 @@ public partial class MainWindow
             dialog.Body.Children.Add(warning);
             dialog.Hint("凭据会使用当前 Windows 账号加密保存。");
         }
+        int playbackThreads = previous?.PlaybackThreads ?? 1;
+        if (kind != SourceKind.Folder) AddPlaybackThreads(dialog, previous, value => playbackThreads = value);
         LibrarySource? source = null;
         IReadOnlyList<LibraryEntry>? verifiedEntries = null;
         dialog.Submit("验证并保存", async ct =>
@@ -311,6 +342,7 @@ public partial class MainWindow
                 Kind = kind,
                 Name = label.Length == 0 ? path : label,
                 UserName = user.Text.Trim(),
+                PlaybackThreads = playbackThreads,
                 Secret = keepSecret ? previous!.Secret : password.Password
             };
             verifiedEntries = await _app.Files.BrowseAsync(candidate, ct: ct);

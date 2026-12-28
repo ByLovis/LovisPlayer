@@ -179,7 +179,7 @@ public sealed partial class MediaRelay
     }
 
     private async Task ForwardTailAsync(WebMedia file, PrefixHit hit, Segment? first, NetworkStream stream,
-        CancellationTokenSource deadline, PlaybackCapture? capture)
+        CancellationTokenSource deadline, FileEntry entry)
     {
         long offset = hit.CachedEnd;
         while (offset <= hit.Last)
@@ -189,7 +189,13 @@ public sealed partial class MediaRelay
                 ? await OpenRangeAsync(file, hit.Cache, offset, hit.Last, deadline.Token).ConfigureAwait(false) : null;
             var part = first ?? next;
             first = null;
-            if (part == null || !await ForwardBodyAsync(part.Response, stream, false, deadline, capture, part.Range,
+            if (part == null) return;
+            if (entry.Threads > 1 && part.Last == hit.Last)
+            {
+                await ForwardPlaybackAsync(entry, part.Response, part.Range, stream, deadline).ConfigureAwait(false);
+                return;
+            }
+            if (!await ForwardBodyAsync(part.Response, stream, false, deadline, entry.Capture, part.Range,
                 part.Last + 1 - offset).ConfigureAwait(false)) return;
             offset = part.Last + 1;
         }

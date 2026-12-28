@@ -26,6 +26,7 @@ public sealed partial class FileLibrary
             Address = "https://pikpak.ai/",
             Name = string.IsNullOrWhiteSpace(name) ? known?.Name ?? "PikPak" : name.Trim(),
             Key = known?.Key ?? Guid.NewGuid().ToString("N"),
+            PlaybackThreads = known?.PlaybackThreads ?? 1,
             UserId = grant.Subject ?? "",
             Secret = grant.Refresh
         };

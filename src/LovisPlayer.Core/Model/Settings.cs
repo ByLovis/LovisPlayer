@@ -56,6 +56,8 @@ public sealed class PlayerSettings
 // The complete settings payload is protected by DPAPI. Passwords for Emby are never persisted.
 public sealed class LibrarySource
 {
+    public const int MaxPlaybackThreads = 8;
+
     public string Key { get; init; } = Guid.NewGuid().ToString("N");
     public SourceKind Kind { get; init; }
     public string Name { get; set; } = "";
@@ -66,6 +68,7 @@ public sealed class LibrarySource
     public string UserId { get; init; } = "";
     public string Secret { get; set; } = "";
     public string Root { get; init; } = "/";
+    public int PlaybackThreads { get; set => field = Math.Clamp(value, 1, MaxPlaybackThreads); } = 1;
     [JsonIgnore]
     public string TypeName => Kind switch
     {

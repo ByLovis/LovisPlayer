@@ -130,6 +130,7 @@ internal sealed partial class PikPakSession
         string rendition = link.Rendition;
         return new FileResource(link.Url.AbsoluteUri)
         {
+            Transcoded = rendition != "content",
             Renew = async token => (await LinkAsync(id, rendition, token).ConfigureAwait(false)).Url
         };
     }

@@ -30,7 +30,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
     private readonly SemaphoreSlim _connections = new(16);
     // Root registrations remain valid for the session. Only derived playlist entries can be evicted.
     private readonly record struct FileEntry(WebMedia Source, bool Subtitle, RenewableLink? Link = null,
-        RelayResponseInfo? Response = null, PlaybackCapture? Capture = null);
+        RelayResponseInfo? Response = null, PlaybackCapture? Capture = null, int Threads = 1);
     private readonly Dictionary<string, FileEntry> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<LinkKey, LinkedListNode<LinkEntry>> _derived = [];
     private readonly LinkedList<LinkEntry> _recent = new();
@@ -81,8 +81,8 @@ public sealed partial class MediaRelay : IAsyncDisposable
     }
 
     public string Register(WebMedia file, string? extension = null, bool subtitle = false, RelayResponseInfo? response = null,
-        PlaybackBytes? playbackBytes = null)
-        => Register(file, extension, subtitle, null, response, playbackBytes);
+        PlaybackBytes? playbackBytes = null, int playbackThreads = 1)
+        => Register(file, extension, subtitle, null, response, playbackBytes, playbackThreads);
 
     // Each extraction owns its status and transient route. An auxiliary seek must not change
     // the active video's error or keep old registrations alive for an entire movie.
@@ -98,11 +98,12 @@ public sealed partial class MediaRelay : IAsyncDisposable
     }
 
     public string RegisterFile(FileResource resource, string? extension = null, bool subtitle = false, RelayResponseInfo? response = null,
-        PlaybackBytes? playbackBytes = null)
-        => Register(new WebMedia(new Uri(resource.Address), resource.Headers), extension, subtitle, resource.Renew, response, playbackBytes);
+        PlaybackBytes? playbackBytes = null, int playbackThreads = 1)
+        => Register(new WebMedia(new Uri(resource.Address), resource.Headers), extension, subtitle, resource.Renew,
+            response, playbackBytes, resource.Transcoded ? 1 : playbackThreads);
 
     private string Register(WebMedia file, string? extension, bool subtitle, Func<CancellationToken, Task<Uri>>? renew,
-        RelayResponseInfo? response, PlaybackBytes? playbackBytes)
+        RelayResponseInfo? response, PlaybackBytes? playbackBytes, int playbackThreads)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!Endpoints.IsWeb(file.Address) || file.Address.UserInfo.Length > 0)
@@ -114,8 +115,9 @@ public sealed partial class MediaRelay : IAsyncDisposable
         // Each capture is scoped to the explicitly registered main file. A separate
         // extraction of the same URL and derived HLS resources never inherit it.
         var capture = !subtitle && playbackBytes != null ? new PlaybackCapture(playbackBytes) : null;
+        int threads = subtitle ? 1 : Math.Clamp(playbackThreads, 1, LibrarySource.MaxPlaybackThreads);
         lock (_files)
-            return $"http://{_authority}{AddFile(new(snapshot, subtitle, link, response, capture), extension)}";
+            return $"http://{_authority}{AddFile(new(snapshot, subtitle, link, response, capture, threads), extension)}";
     }
 
     // The player keeps its loopback URL and byte offset even when the signed upstream link expires.
@@ -248,7 +250,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
                         sent = true;
                         await ServePrefixAsync(hit, stream, deadline, entry.Capture).ConfigureAwait(false);
                         if (hit.NeedsTail)
-                            await ForwardTailAsync(file, hit, first, stream, deadline, entry.Capture).ConfigureAwait(false);
+                            await ForwardTailAsync(file, hit, first, stream, deadline, entry).ConfigureAwait(false);
                         return;
                     }
                 }
@@ -304,8 +306,9 @@ public sealed partial class MediaRelay : IAsyncDisposable
                     Interlocked.Add(ref _bytes, manifest.Length);
                     return;
                 }
-                var range = entry.Capture == null ? null : MediaRange.Read(response, input.Range?.Ranges.Single());
-                await ForwardBodyAsync(response, stream, subtitle, deadline, entry.Capture, range).ConfigureAwait(false);
+                var range = entry.Capture == null && entry.Threads == 1
+                    ? null : MediaRange.Read(response, input.Range?.Ranges.Single());
+                await ForwardPlaybackAsync(entry, response, range, stream, deadline).ConfigureAwait(false);
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -401,8 +404,14 @@ public sealed partial class MediaRelay : IAsyncDisposable
         CancellationTokenSource deadline, PlaybackCapture? capture, MediaRange? range, long remaining = long.MaxValue)
     {
         // A paused decoder can exert back-pressure indefinitely. Only upstream reads have an idle timeout.
-        long offset = range?.First ?? 0;
         using var source = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+        return await ForwardStreamAsync(source, stream, subtitle, deadline, capture, range, remaining).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ForwardStreamAsync(Stream source, NetworkStream stream, bool subtitle,
+        CancellationTokenSource deadline, PlaybackCapture? capture, MediaRange? range, long remaining)
+    {
+        long offset = range?.First ?? 0;
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
         {
@@ -486,7 +495,8 @@ public sealed partial class MediaRelay : IAsyncDisposable
         (await OpenAsync(http, file, head, range, false, ct).ConfigureAwait(false)).Response;
 
     private static async Task<(HttpResponseMessage Response, Uri Address, bool Manifest, bool IncludeHeaders)> OpenAsync(
-        HttpClient http, WebMedia file, bool head, RangeHeaderValue? range, bool manifest, CancellationToken ct, bool speculative = false)
+        HttpClient http, WebMedia file, bool head, RangeHeaderValue? range, bool manifest, CancellationToken ct,
+        bool speculative = false, RangeConditionHeaderValue? validator = null)
     {
         Uri uri = SourceLinks.WithoutEmbyToken(file.Address, file.Headers);
         bool includeHeaders = file.Headers.Count > 0;
@@ -503,6 +513,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
             if (manifest && speculative) throw new NotSupportedException();
             if (manifest) range = null;
             request.Headers.Range = range;
+            if (range != null && validator != null) request.Headers.IfRange = validator;
             var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Moved or HttpStatusCode.Redirect or HttpStatusCode.RedirectMethod
                 or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect && response.Headers.Location is { } location)
@@ -618,6 +629,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
             _derived.Clear();
             _recent.Clear();
         }
+        _parallelGate.Dispose();
         _connections.Dispose();
         _stop.Dispose();
     }

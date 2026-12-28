@@ -439,6 +439,22 @@ internal sealed partial class PlayerWindow
         {
             Line("缓冲进度", BufferDescription(state));
             Line("网速", _networkLabel);
+            if (_session is { PlaybackThreads: > 1 } media)
+            {
+                string? reason = media.ParallelReason switch
+                {
+                    "RangeUnsupported" => "不支持分段",
+                    "NoValidator" => "无法确认文件版本",
+                    "RangeMismatch" => "分段响应不一致",
+                    "Timeout" => "分段读取超时",
+                    "ReadFailed" => "分段读取失败",
+                    { } http when http.StartsWith("HTTP", StringComparison.Ordinal) => $"HTTP {http[4..]}",
+                    _ => null
+                };
+                Line("播放线程", media.ParallelFallback ? Format.Join("已回退到单线程", reason) :
+                    media.ParallelCompleted > 0 ? $"上限 {media.PlaybackThreads} · 并发峰值 {media.ParallelPeak}" :
+                    $"上限 {media.PlaybackThreads} · 正在读取首段");
+            }
             Line("预读数据", Format.Join($"{state.Cache.Seconds:0.0} 秒", Format.Size(state.Cache.Bytes)));
             if (Settings.PreloadNextEpisode && Entry is { Source.Kind: SourceKind.Emby, Media.IsEpisode: true })
                 Line("下一集预载", _preload?.Description ?? (_index + 1 >= _items.Count ? "暂无下一集" : "播放至 80% 后开始"));

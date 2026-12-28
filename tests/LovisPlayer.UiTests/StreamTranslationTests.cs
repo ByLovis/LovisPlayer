@@ -178,6 +178,16 @@ internal static partial class Program
                             throw new TestFailure("Could not read the playing stream without loopback.");
                         if (calls.Sent != 0 || !player.State.Started || !player.State.Muted)
                             throw new TestFailure("Audio recognition changed playback or submitted text.");
+                        if (item.Source is { PlaybackThreads: > 1 } server)
+                        {
+                            var media = (MediaSession)typeof(PlayerWindow).GetField("_session",
+                                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+                            Console.WriteLine($"  Emby threads={media.PlaybackThreads} peak={media.ParallelPeak} " +
+                                $"parts={media.ParallelCompleted} fallback={media.ParallelReason ?? "none"}.");
+                            if (media.PlaybackThreads != server.PlaybackThreads || media.ParallelPeak > server.PlaybackThreads ||
+                                !media.ParallelFallback && media.ParallelCompleted == 0)
+                                throw new TestFailure("The source thread preference was not applied to playback.");
+                        }
                         await DiagnosticLogChecks.RunAsync(app.Log, root.FullName, requireAudioSeek: true);
                         Console.WriteLine("PASS  Real Emby audio from playback bytes before and after seek.");
                         return;
