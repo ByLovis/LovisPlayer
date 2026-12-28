@@ -499,6 +499,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             SourceId = Item.Source?.Key,
             ItemId = Item.Path,
             EmbyType = Media?.Type,
+            SeriesId = Media?.IsEpisode == true ? Media.SeriesId : null,
             Title = Item.Title,
             PosterType = art?.Type ?? "Primary",
             PosterItem = art?.ItemId,

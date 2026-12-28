@@ -171,7 +171,32 @@ public sealed class FnTvClient
     {
         ct.ThrowIfCancellationRequested();
         if (_history?.Invoke() is not { } history) return ListAsync("play/list", ct);
-        var items = history.Where(h => h.SourceId == _source.Key && h.Resume > 0)
+        // Record inserts newest first. Collapse only the shelf, never the per-episode history.
+        var entries = history.Where(h => h.SourceId == _source.Key && h.Resume > 0).ToArray();
+        var seriesIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+            if (entry.SeriesId is { Length: > 0 } id && SeriesTitle(entry) is { } title)
+                seriesIds.TryAdd(title, id);
+
+        string ResumeKey(HistoryEntry entry)
+        {
+            if (entry.EmbyType == "Episode")
+            {
+                if (entry.SeriesId is { Length: > 0 } id) return "series:" + id;
+                if (SeriesTitle(entry) is { } title)
+                    return seriesIds.TryGetValue(title, out var known) ? "series:" + known : "title:" + title;
+            }
+            return "item:" + entry.ItemId;
+        }
+
+        // Older profiles only have the formatted MediaItem.FullTitle.
+        static string? SeriesTitle(HistoryEntry entry)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(entry.Title, @"^(.+?)   S[0-9]+E[0-9]+  ");
+            return match.Success ? match.Groups[1].Value : null;
+        }
+
+        var items = entries.DistinctBy(ResumeKey)
             .Select(h => new MediaItem
             {
                 Id = h.ItemId, Name = h.Title, Type = h.EmbyType ?? "Video",

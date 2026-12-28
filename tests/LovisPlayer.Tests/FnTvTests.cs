@@ -65,6 +65,21 @@ internal static class FnTvTests
         Check((await offline.ItemsAsync(new(Filter: "IsResumable"))).TotalRecordCount == 1);
         Check((await offline.ItemAsync("ep")).Resume == 102.17);
         Check((await offline.EpisodesAsync("show", "season")).Items.Single().Resume == 102.17);
+        local =
+        [
+            new() { SourceId = source.Key, ItemId = "new", Title = "Show   S02E05  Five", EmbyType = "Episode", Seconds = 20 },
+            new() { SourceId = source.Key, ItemId = "old", Title = "Show   S02E06  Six", EmbyType = "Episode", Seconds = 45 }
+        ];
+        Check((await offline.ResumeAsync()).Items.Single().Id == "new");
+        local =
+        [
+            new() { SourceId = source.Key, ItemId = "ep", Title = "Show   S03E01  One", SeriesId = "a", EmbyType = "Episode", Seconds = 12 },
+            .. local,
+            new() { SourceId = source.Key, ItemId = "alt", Title = "Show   S01E01  One", SeriesId = "b", EmbyType = "Episode", Seconds = 13 },
+            new() { SourceId = source.Key, ItemId = "movie", Title = "Show", EmbyType = "Movie", Seconds = 14 }
+        ];
+        var shelf = await offline.ItemsAsync(new(Filter: "IsResumable", Limit: 2));
+        Check(shelf.TotalRecordCount == 3 && shelf.Items.Select(i => i.Id).SequenceEqual(["ep", "alt"]));
         local = [];
         Check((await offline.ResumeAsync()).Items.Count == 0 && (await offline.ItemAsync("ep")).Resume == 0);
         local = null;

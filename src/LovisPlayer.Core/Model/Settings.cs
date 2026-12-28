@@ -185,6 +185,7 @@ public sealed class HistoryEntry
     public string? SourceId { get; init; }
     public string ItemId { get; init; } = "";
     public string? EmbyType { get; init; }
+    public string? SeriesId { get; init; }
     public string Title { get; init; } = "";
     public string? PosterTag { get; init; }
     public string PosterType { get; init; } = "Primary";
