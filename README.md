@@ -7,7 +7,7 @@
 
 Windows x64 上的 Emby 客户端与本地播放器
 
-[v0.5.10](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.10) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/LovisPlayer-0.5.10-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/LovisPlayer-0.5.10-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.10/SHA256SUMS.txt)
+[v0.5.11](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.11) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.11/LovisPlayer-0.5.11-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.11/LovisPlayer-0.5.11-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.11/SHA256SUMS.txt)
 
 [使用指南](docs/Guide.md) · [界面预览](docs/Screenshots.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/ByLovis/LovisPlayer/issues)
 
