@@ -8,6 +8,15 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Whisper.net" Version="1.9.6" />
+    <!-- Select just the two Windows x64 backends, including in single-file publishes. -->
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" GeneratePathProperty="true" ExcludeAssets="all" />
+    <PackageReference Include="Whisper.net.Runtime.Vulkan" Version="1.9.6" GeneratePathProperty="true" ExcludeAssets="all" />
+    <Content Include="$(PkgWhisper_net_Runtime)/build/win-x64/*.dll" Link="runtimes/win-x64/%(Filename)%(Extension)"
+             ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(PkgWhisper_net_Runtime_Vulkan)/build/win-x64/*.dll" Link="runtimes/vulkan/win-x64/%(Filename)%(Extension)"
+             ExcludeFromSingleFile="true" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Assets/ggml-silero-v6.2.0.bin" LogicalName="silero.bin" />
     <ProjectReference Include="../LovisPlayer.Playback/LovisPlayer.Playback.csproj" />
     <InternalsVisibleTo Include="LovisPlayer.UiTests" />
     <Resource Include="Assets/*.png" />

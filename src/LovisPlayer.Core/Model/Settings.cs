@@ -2,7 +2,8 @@ using System.Text.Json.Serialization;
 
 namespace LovisPlayer.Core;
 
-public enum SourceKind { Emby, Folder, WebDav, OpenList, Playlist }
+// Values are serialized as numbers. Keep existing source IDs stable.
+public enum SourceKind { Emby, Folder, WebDav, OpenList, Playlist, PikPak }
 public enum HdrMode { Auto, Source, ScRgb, Sdr }
 // Profiles persist numbers. The previous automatic option (1) included a countdown.
 public enum SkipMode { Prompt = 0, Delayed = 1, Off = 2, Auto = 3 }
@@ -18,6 +19,7 @@ public sealed class PlayerSettings
     public Dictionary<string, SkipRule> SkipRules { get; set; } = new();
     public PlaybackOptions Player { get; set; } = new();
     public DanmakuOptions Danmaku { get; set; } = new();
+    public SubtitleTranslationOptions SubtitleTranslation { get; set; } = new();
     public bool KeepHistory { get; set; } = true;
     public bool ReportProgress { get; set; } = true;
     public bool HideWatched { get; set; }
@@ -70,6 +72,7 @@ public sealed class LibrarySource
         SourceKind.Folder => Address.StartsWith(@"\\", StringComparison.Ordinal) ? "SMB" : "本地目录",
         SourceKind.WebDav => "WebDAV",
         SourceKind.OpenList => "OpenList / AList",
+        SourceKind.PikPak => "PikPak",
         SourceKind.Playlist => "M3U",
         _ => ""
     };

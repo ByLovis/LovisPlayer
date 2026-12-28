@@ -59,9 +59,9 @@ internal sealed class Sidecars(string parent)
                     Cover(file, stem, ext);
                     break;
                 case ".nfo":
-                    if (_titles.TryGetValue(stem, out var item)) item.Nfo = LibraryPath.Join(parent, file.Name);
+                    if (_titles.TryGetValue(stem, out var item)) item.Nfo = file.Under(parent);
                     else if (_single != null && stem.Equals("movie", StringComparison.OrdinalIgnoreCase))
-                        _single.Nfo ??= LibraryPath.Join(parent, file.Name);
+                        _single.Nfo ??= file.Under(parent);
                     break;
                 default:
                     // A VobSub index loads its paired bitmap file. Do not add the bitmap a second time.
@@ -94,7 +94,7 @@ internal sealed class Sidecars(string parent)
         {
             if (_titles.TryGetValue(stem, out var item))
             {
-                item.AddSubtitle(LibraryPath.Join(parent, file.Name));
+                item.AddSubtitle(file.Under(parent));
                 return;
             }
             int cut = stem.AsSpan().LastIndexOfAny(".-_ [(");

@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace LovisPlayer.Playback;
 
 // Mirrored from libmpv client.h (client API 2.x). All calls except Wakeup occur on the event thread.
-internal static class MpvNative
+internal static partial class MpvNative
 {
     private const string Library = "libmpv-2.dll";
     // libmpv imports the Vulkan loader even on the D3D11 playback path.
@@ -11,7 +11,7 @@ internal static class MpvNative
         DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32;
     private const CallingConvention Abi = CallingConvention.Cdecl;
 
-    internal enum Format { None = 0, Text = 1, Flag = 3, Int64 = 4, Double = 5, Node = 6, Array = 7, Map = 8 }
+    internal enum Format { None = 0, Text = 1, Flag = 3, Int64 = 4, Double = 5, Node = 6, Array = 7, Map = 8, Bytes = 9 }
     internal enum EventId
     {
         None = 0, Shutdown = 1, CommandReply = 5, StartFile = 6, EndFile = 7, FileLoaded = 8,
@@ -61,6 +61,20 @@ internal static class MpvNative
         public long Int64 => Kind == Format.Int64 ? _value : 0;
         public double Number => Kind == Format.Double ? Finite(BitConverter.Int64BitsToDouble(_value)) : Int64;
         public bool Flag => Kind == Format.Flag && (int)_value != 0;
+
+        // mpv_byte_array holds a pointer and a size_t. Both are borrowed until FreeNode.
+        public byte[] CopyPixels(int width, int height, int stride)
+        {
+            if (Kind != Format.Bytes || _value == 0 || width is <= 0 or > 4096 || height is <= 0 or > 4096 ||
+                stride < width * 4 || stride > 65536) throw new MpvException(-17);
+            var address = Marshal.ReadIntPtr((nint)_value);
+            var size = Marshal.ReadIntPtr((nint)_value, nint.Size);
+            int row = width * 4;
+            if (address == 0 || size < (height - 1) * stride + row) throw new MpvException(-17);
+            var pixels = new byte[row * height];
+            for (int y = 0; y < height; y++) Marshal.Copy(address + y * stride, pixels, y * row, row);
+            return pixels;
+        }
 
         public Node this[string key]
         {
@@ -158,6 +172,27 @@ internal static class MpvNative
     {
         using var args = new Arguments(commands);
         Check(CommandAsync(handle, tag, args.Values));
+    }
+
+    public static void Execute(nint handle, params string[] commands)
+    {
+        using var args = new Arguments(commands);
+        Check(Command(handle, args.Values));
+    }
+
+    public static PreviewFrame Capture(nint handle)
+    {
+        using var args = new Arguments(["screenshot-raw", "video", "bgr0"]);
+        Check(CommandResult(handle, args.Values, out var node));
+        try
+        {
+            int width = checked((int)node["w"].Int64);
+            int height = checked((int)node["h"].Int64);
+            int stride = checked((int)node["stride"].Int64);
+            if (node["format"].Text != "bgr0") throw new MpvException(-17);
+            return new(width, height, node["data"].CopyPixels(width, height, stride));
+        }
+        finally { FreeNode(ref node); }
     }
 
     public static void SetShaderEnabled(nint handle, string file, bool enabled)

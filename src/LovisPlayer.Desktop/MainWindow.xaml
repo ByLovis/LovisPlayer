@@ -75,7 +75,7 @@
         <StackPanel Grid.Row="3" x:Name="Footer" Margin="0,8,0,12"/>
       </Grid>
     </controls:LiquidGlass>
-    <Grid>
+    <Grid x:Name="LibraryContent">
       <Grid.RowDefinitions><RowDefinition Height="72"/><RowDefinition/></Grid.RowDefinitions>
       <controls:SmoothScrollViewer x:Name="Scroller" Grid.Row="1" Background="Transparent" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                     CanContentScroll="False" PanningMode="VerticalOnly" Template="{StaticResource PageViewport}"/>

@@ -21,7 +21,7 @@ public sealed partial class MediaRelay : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _connections = new(16);
     // Root registrations remain valid for the session. Only derived playlist entries can be evicted.
-    private readonly record struct FileEntry(WebMedia Source, bool Subtitle);
+    private readonly record struct FileEntry(WebMedia Source, bool Subtitle, RenewableLink? Link = null);
     private readonly Dictionary<string, FileEntry> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<LinkKey, LinkedListNode<LinkEntry>> _derived = [];
     private readonly LinkedList<LinkEntry> _recent = new();
@@ -72,6 +72,12 @@ public sealed partial class MediaRelay : IAsyncDisposable
     }
 
     public string Register(WebMedia file, string? extension = null, bool subtitle = false)
+        => Register(file, extension, subtitle, null);
+
+    public string RegisterFile(FileResource resource, string? extension = null, bool subtitle = false)
+        => Register(new WebMedia(new Uri(resource.Address), resource.Headers), extension, subtitle, resource.Renew);
+
+    private string Register(WebMedia file, string? extension, bool subtitle, Func<CancellationToken, Task<Uri>>? renew)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!Endpoints.IsWeb(file.Address) || file.Address.UserInfo.Length > 0)
@@ -79,8 +85,30 @@ public sealed partial class MediaRelay : IAsyncDisposable
         // Copy each header set once. Equal URLs belonging to distinct sign-ins must never share a mapping.
         var headers = new Dictionary<string, string>(file.Headers, StringComparer.OrdinalIgnoreCase);
         var snapshot = new WebMedia(SourceLinks.WithoutEmbyToken(file.Address, headers), headers);
+        var link = renew == null ? null : new RenewableLink(snapshot, renew);
         lock (_files)
-            return $"http://{_authority}{AddFile(new(snapshot, subtitle), extension)}";
+            return $"http://{_authority}{AddFile(new(snapshot, subtitle, link), extension)}";
+    }
+
+    // The player keeps its loopback URL and byte offset even when the signed upstream link expires.
+    private sealed class RenewableLink(WebMedia initial, Func<CancellationToken, Task<Uri>> renew)
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+        private volatile WebMedia _current = initial;
+        public WebMedia Current => _current;
+
+        public async Task<WebMedia> RenewAsync(WebMedia rejected, CancellationToken ct)
+        {
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_current != rejected) return _current;
+                var uri = await renew(ct).ConfigureAwait(false);
+                SourceLinks.CheckRedirect(rejected.Address, uri, rejected.Address, rejected.Headers);
+                return _current = new WebMedia(uri);
+            }
+            finally { _gate.Release(); }
+        }
     }
 
     private string AddFile(FileEntry entry, string? extension)
@@ -167,13 +195,14 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 client.NoDelay = true;
                 deadline.CancelAfter(TimeSpan.FromSeconds(8));
                 var input = await ReadRequestAsync(stream, deadline.Token).ConfigureAwait(false);
-                if (input == null || Find(input.Path) is not { Source: var file, Subtitle: var subtitle })
+                if (input == null || Find(input.Path) is not { Source: var file, Subtitle: var subtitle, Link: var link })
                 {
                     await FailAsync(stream, 404, deadline.Token).ConfigureAwait(false);
                     return;
                 }
                 deadline.CancelAfter(TimeSpan.FromSeconds(30));
                 disconnect = WatchDisconnectAsync(stream, deadline);
+                if (link != null) file = link.Current;
                 if (!subtitle && Volatile.Read(ref _prefix) is { } prefix && prefix.Match(input) is { } hit)
                 {
                     // Large hits can start playback before the first upstream byte. Defer the
@@ -194,6 +223,14 @@ public sealed partial class MediaRelay : IAsyncDisposable
                 }
                 var fetched = await OpenAsync(_http, file, input.Head, input.Range, IsPlaylist(input.Path, ""), deadline.Token)
                     .ConfigureAwait(false);
+                if (link != null && fetched.Response.StatusCode is HttpStatusCode.Unauthorized or
+                    HttpStatusCode.Forbidden or HttpStatusCode.Gone)
+                {
+                    fetched.Response.Dispose();
+                    file = await link.RenewAsync(file, deadline.Token).ConfigureAwait(false);
+                    fetched = await OpenAsync(_http, file, input.Head, input.Range, IsPlaylist(input.Path, ""), deadline.Token)
+                        .ConfigureAwait(false);
+                }
                 using var response = fetched.Response;
                 int code = (int)response.StatusCode;
                 if (!response.IsSuccessStatusCode)

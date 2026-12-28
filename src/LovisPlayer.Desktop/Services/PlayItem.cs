@@ -8,6 +8,7 @@ internal sealed record PlayItem(string Title, string Path, LibrarySource? Source
     public bool IsTest { get; init; }
     public bool Restart { get; init; }
     public string? Version { get; init; }
+    public string? CachedPosterTag { get; init; }
     public StreamSelection Streams { get; init; }
     public string Key => $"{Source?.Key}/{Path}";
     public string RuleKey => Media?.SeriesId != null ? $"{Source?.Key}/series/{Media.SeriesId}" :
@@ -29,7 +30,11 @@ internal sealed record PlayItem(string Title, string Path, LibrarySource? Source
     }
 
     public static PlayItem FromEntry(LibrarySource source, LibraryEntry entry) =>
-        new(entry.Title, entry.Path, source) { Subtitles = entry.Subtitles };
+        new(entry.Title, entry.Path, source)
+        {
+            Subtitles = entry.Subtitles,
+            CachedPosterTag = source.Kind == SourceKind.PikPak ? PikPakArtwork.CacheTag(source, entry) : null
+        };
 
     public static PlayItem FromEmby(LibrarySource source, MediaItem media) => new(media.FullTitle, media.Id, source, media);
 }
@@ -90,7 +95,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             ct.ThrowIfCancellationRequested();
             if (Ticket.Source.Container?.Equals("iso", StringComparison.OrdinalIgnoreCase) == true && !Ticket.Transcoding)
                 throw new InvalidDataException("远程 ISO 请先挂载为 Windows 共享或下载到本机，再打开镜像。");
-            _relay = new MediaRelay();
+            _relay = app.CreateRelay();
             string? extension = Ticket.Transcoding ? "m3u8" : Ticket.Source.Container?.Split(',').FirstOrDefault();
             Address = _relay.Register(Ticket.Media, extension);
             foreach (var ext in Ticket.Subtitles)
@@ -112,7 +117,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
                 foreach (string sub in Item.Subtitles.Take(24))
                 {
                     // File sources can require a round trip per subtitle. Resolve these only after first frame.
-                    string title = System.IO.Path.GetFileNameWithoutExtension(sub);
+                    string title = System.IO.Path.GetFileNameWithoutExtension(FileLibrary.DisplayPath(Item.Source, sub));
                     Subtitles.Add(new(sub, title, "und", Item.Subtitles.Count == 1));
                 }
             }
@@ -156,9 +161,9 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
 
     private string Register(FileResource file, string originalPath, bool subtitle = false)
     {
-        if (file.Headers.Count == 0) return file.Address;
-        _relay ??= new MediaRelay();
-        return _relay.Register(new(new(file.Address), file.Headers), Path.GetExtension(originalPath), subtitle);
+        if (!file.RequiresRelay) return file.Address;
+        _relay ??= app.CreateRelay();
+        return _relay.RegisterFile(file, Path.GetExtension(originalPath), subtitle);
     }
 
     public DanmuQuery? CommentQuery(bool allowFileNames)
@@ -167,12 +172,44 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         if (Item.Source?.Kind == SourceKind.Emby) return Media == null ? null : DanmuQuery.FromMedia(Media);
         // Never use EXTINF labels (which can contain arbitrary data), directory names or resolved/signed addresses.
         if (!allowFileNames || !FileLibrary.IsMedia(Item.Path)) return null;
-        return DanmuQuery.FromFileTitle(Path.GetFileName(Item.Path));
+        return DanmuQuery.FromFileTitle(Path.GetFileName(FileLibrary.DisplayPath(Item.Source, Item.Path)));
     }
 
     public void LinkSubtitle(int playerId, int serverIndex) => _externalSubtitleIndex[playerId] = serverIndex;
+    public int? SubtitleIndex(PlaybackTrack track) => track.External
+        ? _externalSubtitleIndex.TryGetValue(track.Id, out int index) ? index : null : track.FfmpegIndex;
+
+    public Task<SubtitleCue[]> ReadEmbeddedAsync(PlaybackTrack track, int? edition, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Ticket != null)
+        {
+            if (_relay == null || _client == null || track.FfmpegIndex is not { } index)
+                throw new InvalidDataException("此版本无法提取内封字幕，请选择外挂文字字幕。");
+            var stream = _client.SubtitleStream(Ticket, index);
+            return SubtitleReader.ReadFileAsync(_relay.Register(stream, "srt", subtitle: true), 1, ct);
+        }
+        return SubtitleReader.ReadFileAsync(Address, track.Id, ct, edition);
+    }
+
+    public string? SubtitleContext()
+    {
+        // Exclude local filenames, EXTINF labels, file paths, server addresses and API tokens.
+        if (Item.Source is not { Kind: SourceKind.Emby } server || Media is not { } media) return null;
+        string? Safe(string? value, int length = 120)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Contains("://") || value.Contains('\\') ||
+                server.Secret.Length > 0 && value.Contains(server.Secret, StringComparison.Ordinal)) return null;
+            return value[..Math.Min(length, value.Length)].Trim();
+        }
+        return Format.Join(Safe(media.SeriesName), media.EpisodeNumber, Safe(media.Name), Safe(media.OriginalTitle),
+            media.Year, Safe(media.Overview, 600));
+    }
+
     public void LinkAudio(int playerId, int serverIndex) => _externalAudio = (playerId, serverIndex);
     public bool AudioChosen { get; set; }
+    public bool LocalSubtitleVisibility => _subtitleOverride.HasValue;
+    public void EnableSubtitlesForItem() => _subtitleOverride = true;
     public bool SubtitlesEnabled
     {
         get => _subtitleOverride ?? app.Settings.Player.Subtitles;
@@ -259,6 +296,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
     {
         var audio = snapshot.Tracks.FirstOrDefault(t => t.Type == "audio" && t.Selected);
         var sub = snapshot.Tracks.FirstOrDefault(t => t is { Type: "sub", Selected: true, Secondary: false });
+        if (sub?.Translated == true) sub = snapshot.Tracks.FirstOrDefault(t => t is { Type: "sub", Secondary: true });
         int? audioIndex = audio?.FfmpegIndex;
         int? subIndex = sub?.FfmpegIndex;
         if (Ticket is { Transcoding: true } ticket)
@@ -334,7 +372,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             Title = Item.Title,
             PosterType = art?.Type ?? "Primary",
             PosterItem = art?.ItemId,
-            PosterTag = art?.Tag,
+            PosterTag = art?.Tag ?? Item.CachedPosterTag,
             Seconds = state.Position,
             Duration = state.Duration,
             Interrupted = _interrupted

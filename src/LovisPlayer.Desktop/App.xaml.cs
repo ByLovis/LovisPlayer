@@ -10,6 +10,11 @@ public partial class App : Application
     {
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        if (e.Args is ["--caption-worker"])
+        {
+            Shutdown(await Task.Run(CaptionWorker.RunAsync));
+            return;
+        }
         if (e.Args is ["--check-install"])
         {
             Shutdown(await InstallationCheck.RunAsync());

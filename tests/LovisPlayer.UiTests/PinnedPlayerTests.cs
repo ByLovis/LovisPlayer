@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -222,8 +223,16 @@ internal static class PinnedPlayerTests
                 while (!done())
                 {
                     if (sw.Elapsed.TotalSeconds > 6 || !expectError && ui.ErrorButtons.IsVisible)
+                    {
+                        var video = ((VideoHost)player.Content).Handle;
+                        PixelRect.GetWindowRect(video, out var host);
+                        PixelRect.GetWindowRect(GetWindow(video, 5), out var child);
+                        var engine = (MpvPlayer)typeof(PlayerWindow).GetProperty("Engine", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(player)!;
+                        var width = await engine.GetAsync("osd-dimensions/w").WaitAsync(TimeSpan.FromSeconds(2));
                         throw new TimeoutException($"Pinned video: actual {Bounds()}, wanted {target}, original {original}, " +
-                            $"source {player.State.NativeAspect}, viewport {player.State.Viewport}, pause {player.State.Paused}.");
+                            $"host {host}, renderer {child}, osd-width {width}, source {player.State.NativeAspect}, " +
+                            $"viewport {player.State.Viewport}, pause {player.State.Paused}.");
+                    }
                     await Task.Delay(20);
                 }
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -381,6 +390,9 @@ internal static class PinnedPlayerTests
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint SendMessage(nint hwnd, int message, nint wParam, ref PixelRect lParam);
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint hwnd, int command);
+
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint SendMessage(nint hwnd, int message, nint wParam, nint lParam);
 }

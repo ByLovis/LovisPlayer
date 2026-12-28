@@ -62,7 +62,7 @@ internal static class FileTransport
         throw new InvalidDataException("资料地址重定向次数过多。");
     }
 
-    private static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, int bytes, CancellationToken ct)
+    internal static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, int bytes, CancellationToken ct)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         return await ReadLimitedAsync(stream, response.Content.Headers.ContentLength, bytes, ct).ConfigureAwait(false);

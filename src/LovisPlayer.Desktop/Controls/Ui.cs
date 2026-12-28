@@ -11,7 +11,7 @@ internal static class Glyph
         Close = "\uE711", Back = "\uE72B", Forward = "\uE72A", Left = "\uE76B", Right = "\uE76C",
         Up = "\uE70E", Down = "\uE70D", Link = "\uE71B", Library = "\uE8A9", Browse = "\uE838",
         Sources = "\uE8F1", Grid = "\uE80A", List = "\uE8FD", Monitor = "\uE7F4", Display = "\uE7F8",
-        Search = "\uE721", Settings = "\uE713", User = "\uE77B", Cloud = "\uE753",
+        Search = "\uE721", Settings = "\uE713", User = "\uE77B", Cloud = "\uE753", Photo = "\uE91B",
         Internet = "\uE774", Check = "\uE73E", CheckCircle = "\uE930", Remove = "\uE74D",
         Refresh = "\uE72C", More = "\uE712", Edit = "\uE70F", Info = "\uE946", Filter = "\uE71C",
         Star = "\uE735", History = "\uE81C", Disk = "\uEDA2", Headphones = "\uE7F6", Sound = "\uE995",

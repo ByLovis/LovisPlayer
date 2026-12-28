@@ -427,6 +427,16 @@ internal sealed partial class PlayerWindow
 
     private void SetSubtitlePosition(bool secondary, int requested)
     {
+        if (TranslationActive)
+        {
+            int value = Math.Clamp(requested, 40, 100);
+            if (value == _pairPosition) return;
+            _pairPosition = value;
+            Run(() => Task.WhenAll(Engine.SetAsync("file-local-options/sub-pos", Number(value)),
+                Engine.SetAsync("file-local-options/secondary-sub-pos", Number(value))));
+            if (_primaryPlacement != null) _primaryPlacement.Value = value;
+            return;
+        }
         int position = Math.Clamp(requested, 0, 100);
         int current = secondary ? Settings.SecondarySubtitlePosition : Settings.SubtitlePosition;
         if (position != current)
@@ -443,6 +453,12 @@ internal sealed partial class PlayerWindow
     {
         bool secondary = modifiers == (ModifierKeys.Control | ModifierKeys.Shift);
         if (key is not (Key.Up or Key.Down) || (!secondary && modifiers != ModifierKeys.Control)) return false;
+        if (TranslationActive)
+        {
+            SetSubtitlePosition(false, _pairPosition + (key == Key.Up ? -1 : 1));
+            Message($"双语字幕位置  {_pairPosition}%");
+            return true;
+        }
         int current = secondary ? Settings.SecondarySubtitlePosition : Settings.SubtitlePosition;
         SetSubtitlePosition(secondary, current + (key == Key.Up ? -1 : 1));
         Message(secondary ? $"第二字幕位置  {Settings.SecondarySubtitlePosition}%" : $"主字幕位置  {Settings.SubtitlePosition}%");
@@ -463,7 +479,7 @@ internal sealed partial class PlayerWindow
         else Settings.Subtitles = enabled;
         if (_subtitleToggle != null) _subtitleToggle.IsChecked = enabled;
         string visibility = enabled ? "yes" : "no";
-        string prefix = _session?.Item.Streams.SubtitleIndex != null ? "file-local-options/" : "";
+        string prefix = _session?.LocalSubtitleVisibility == true ? "file-local-options/" : "";
         return Task.WhenAll(Engine.SetAsync(prefix + "sub-visibility", visibility),
             Engine.SetAsync(prefix + "secondary-sub-visibility", visibility));
     }

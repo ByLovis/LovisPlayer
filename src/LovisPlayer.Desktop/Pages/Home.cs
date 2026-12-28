@@ -216,7 +216,7 @@ public partial class MainWindow
         var grid = new TilePanel(156, 16, 4, 12);
         grid.Children.Add(QuickAction("本地目录", "文件夹与 SMB", Glyph.Folder, () => AddFolder()));
         grid.Children.Add(QuickAction("播放链接", "网络视频与直播", Glyph.Link, OpenUrl));
-        grid.Children.Add(QuickAction("网盘与 NAS", "WebDAV / AList", Glyph.Cloud, () => ChooseSource(true)));
+        grid.Children.Add(QuickAction("网盘与 NAS", "PikPak / WebDAV", Glyph.Cloud, () => ChooseSource(true)));
         grid.Children.Add(QuickAction("播放列表", "M3U · M3U8", Glyph.List, () => AddLocation(SourceKind.Playlist)));
         Page.Children.Add(grid);
     }

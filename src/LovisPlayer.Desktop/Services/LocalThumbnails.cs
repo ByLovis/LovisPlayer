@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Interop;
@@ -13,11 +12,6 @@ internal static class LocalThumbnails
     private sealed record Job(string Path, int Size, TaskCompletionSource<byte[]> Result);
     private static readonly Lazy<BlockingCollection<Job>> Pending = new(StartWorkers);
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
-    // Explicitly omit scripts, playlists, audio, disc images and shortcuts.
-    private static readonly FrozenSet<string> Videos =
-        (".3g2 .3gp .3gpp .3dv .amv .asf .avi .av1 .bdav .divx .dv .f4v .flv .h264 .h265 .hevc .ivf .m1v " +
-         ".m2p .m2t .m2ts .m2v .m4v .mk3d .mkv .mov .mp4 .mpe .mpeg .mpg .mpv .mts .mxf .ogm .ogv .qt " +
-         ".rm .rmvb .ts .vob .webm .wmv .wtv").Split(' ').ToFrozenSet(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(4);
 
     internal static async Task<byte[]> TryLoadAsync(string absolutePath, int width, CancellationToken ct)
@@ -80,7 +74,7 @@ internal static class LocalThumbnails
         if (string.IsNullOrEmpty(path) || path.Length is < 5 or > 32767 || !char.IsAsciiLetter(path[0]) ||
             path[1] != ':' || path[2] is not ('\\' or '/') || path.AsSpan(2).Contains(':') || path.Any(char.IsControl))
             return false;
-        return Videos.Contains(Path.GetExtension(path));
+        return FileLibrary.IsVideoFile(path);
     }
 
     internal static bool IsFixedVolume(string path)

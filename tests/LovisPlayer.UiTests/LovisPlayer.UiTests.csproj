@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../LovisPlayer.Tests/PikPakFixture.cs" Link="Fixtures/PikPakFixture.cs" />
     <EmbeddedResource Include="Fixtures/Observatory.png" LogicalName="Observatory.png" />
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />

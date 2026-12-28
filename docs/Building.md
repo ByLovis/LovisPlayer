@@ -8,6 +8,8 @@
 .\tools\Build.ps1 -PinnedSdk -Test -Publish
 ```
 
+0.5.9 开发版首次还原会下载 Whisper.net 及其 Windows x64 CPU、Vulkan 运行库。语音识别模型独立于程序包，用户在「字幕 → 实时字幕」里按需下载或导入。编译和默认回归无需模型、翻译服务密钥或 PikPak 账号。
+
 默认构建 Release。程序目录、免安装 ZIP 和对应的 SHA-256 文件在 `dist`。只想编译时去掉 `-Test -Publish`。
 
 | 参数 | 用途 |
@@ -21,6 +23,24 @@
 运行解压目录或安装目录中的 `.\LovisPlayer.exe --check-install` 可静音检查资源和 HDR10 解码。退出码 0 表示通过。详见[验证记录](Verification.md)与[界面测试](BackgroundTesting.md)。
 
 GitHub Actions 中的「Windows x64 构建检查」可以手动运行，只检查编译、离线测试和 ZIP 内容，不上传安装包。
+
+### 分项复测
+
+完成 Release 构建后，可在交互式 Windows 桌面运行以下命令。翻译与网盘请求由模拟服务处理。PikPak 测试需要独占 `127.0.0.1:17896`，请先结束正在进行的浏览器授权，并按顺序运行核心与界面测试。
+
+```powershell
+$deps = & .\tools\Bootstrap.ps1 -PinnedSdk -Offline
+$env:DOTNET_ROOT = $deps.DotnetRoot
+$core = "tests\LovisPlayer.Tests\bin\Release\net10.0-windows\LovisPlayer.Tests.dll"
+$ui = "tests\LovisPlayer.UiTests\bin\Release\net10.0-windows\LovisPlayer.UiTests.dll"
+& $deps.Dotnet $core --translation
+& $deps.Dotnet $core --caption-audio
+& $deps.Dotnet $ui --translation
+& $deps.Dotnet $ui --caption-checks
+& $deps.Dotnet $ui --pikpak
+```
+
+核心 PikPak 回调用例包含在 `-Test` 中。真实模型识别可使用[本地合成语音样片](LiveCaptions.md#用真实模型验证)。翻译和网盘实现分别见[播放说明](Playback.md#ai-字幕翻译)和[PikPak 接入说明](Sources.md#pikpak)。
 
 ## 一次生成安装包、ZIP 和源码
 
@@ -44,6 +64,8 @@ GitHub Actions 中的「Windows x64 构建检查」可以手动运行，只检�
 
 ## 发布前
 
+- 核对发布目录中的 `runtimes\win-x64` 与 `runtimes\vulkan\win-x64`。两者都需随安装版和免安装版分发。不要打包个人模型、翻译密钥、网盘凭据或缓存。
+- PikPak 使用公共客户端与 PKCE，回调为 `http://127.0.0.1:17896/callback`。自行分发派生应用时，请使用自己的客户端注册信息，同步更新测试夹具，并保持只读授权范围。
 - 将上述五份文件放在同一发布页。更换内核时，同步更新[第三方声明](../THIRD-PARTY-NOTICES.md)、对应源码、构建脚本和哈希。
 - 默认不签名。已有可信代码签名证书并将 Windows SDK 的 `signtool.exe` 放入 PATH 后，可传 `-SigningThumbprint` 指定当前用户证书存储中的证书指纹。签名使用时间戳服务，需要网络。不要把证书私钥提交到仓库。
 - 在普通用户环境检查首装、打开媒体、覆盖升级、卸载和新版 ZIP 续用原有设置。不要将真实用户配置打包。

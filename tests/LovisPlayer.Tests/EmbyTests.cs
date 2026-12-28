@@ -560,6 +560,9 @@ public static class EmbyTests
         api.Expect(HttpMethod.Post, "Items/ep7/PlaybackInfo", info, call =>
             Check(call.Body.GetProperty("MediaSourceId").GetString() == "v+4K", "request selected version"));
         var selected = await client.PrepareAsync(item, "v+4K");
+        var embedded = client.SubtitleStream(selected, 7);
+        Check(embedded.Address.AbsolutePath == Root + "Videos/ep7/v%2B4K/Subtitles/7/Stream.srt" &&
+            embedded.Headers.ContainsKey("X-Emby-Token"), "translation must extract from the selected version using Emby headers");
         Check(selected is { ItemId: "ep7", SessionId: "session-1", Transcoding: false, Source.Id: "v+4K" } &&
             selected.Media.Address.PathAndQuery == Root + "Videos/ep7/direct.mkv?version=4K", "selected direct version");
         Check(selected.Subtitles.Count == 3 && selected.Subtitles[0] is

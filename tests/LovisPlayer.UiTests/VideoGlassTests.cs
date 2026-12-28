@@ -31,26 +31,32 @@ internal static class VideoGlassTests
             await CheckAsync(app, clip, root.FullName, captures);
             if (captures != null)
             {
-                string panorama = Path.Combine(root.FullName, "Horizon.png");
-                using (var source = Application.GetResourceStream(new Uri("pack://application:,,,/LovisPlayer;component/Assets/Horizon.png")).Stream)
-                using (var image = File.Create(panorama)) source.CopyTo(image);
-                // --capture alone needs ffmpeg. Give the artwork a real seekable
-                // timeline, so the preview also exercises duration and the rail.
-                string movie = Path.Combine(root.FullName, "Horizon.mp4");
-                using var encoder = Process.Start(new ProcessStartInfo("ffmpeg.exe")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    ArgumentList = { "-nostdin", "-loglevel", "error", "-n", "-loop", "1", "-framerate", "24",
-                        "-i", panorama, "-vf", "crop=1800:736:334:0", "-an", "-t", "8", "-c:v", "libx264",
-                        "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", movie }
-                }) ?? throw new InvalidOperationException("Cannot start ffmpeg to make a silent preview.");
-                await encoder.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                if (encoder.ExitCode != 0) throw new InvalidOperationException("Cannot encode the test panorama.");
+                string movie = await PreviewMovieAsync(root.FullName);
                 await CheckAsync(app, movie, root.FullName, captures, artwork: true);
             }
         }
         finally { root.Delete(true); }
+    }
+
+    internal static async Task<string> PreviewMovieAsync(string folder, string crop = "crop=1800:736:334:0")
+    {
+        string panorama = Path.Combine(folder, "Horizon.png");
+        using (var source = Application.GetResourceStream(new Uri("pack://application:,,,/LovisPlayer;component/Assets/Horizon.png")).Stream)
+        using (var image = File.Create(panorama)) source.CopyTo(image);
+        // --capture alone needs ffmpeg. Give the artwork a real seekable
+        // timeline, so the preview also exercises duration and the rail.
+        string movie = Path.Combine(folder, "Horizon.mp4");
+        using var encoder = Process.Start(new ProcessStartInfo("ffmpeg.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            ArgumentList = { "-nostdin", "-loglevel", "error", "-n", "-loop", "1", "-framerate", "24",
+                "-i", panorama, "-vf", crop, "-an", "-t", "8", "-c:v", "libx264",
+                "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", movie }
+        }) ?? throw new InvalidOperationException("Cannot start ffmpeg to make a silent preview.");
+        await encoder.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        if (encoder.ExitCode != 0) throw new InvalidOperationException("Cannot encode the test panorama.");
+        return movie;
     }
 
     private static void CheckBudget()
@@ -309,7 +315,7 @@ internal static class VideoGlassTests
         return changed;
     }
 
-    private static void SavePreview(BitmapSource picture, PlayerOverlay ui, string folder, string name)
+    internal static void SavePreview(BitmapSource picture, PlayerOverlay ui, string folder, string name)
     {
         var bitmap = new RenderTargetBitmap((int)ui.ActualWidth, (int)ui.ActualHeight, 96, 96, PixelFormats.Pbgra32);
         var layer = new DrawingVisual();

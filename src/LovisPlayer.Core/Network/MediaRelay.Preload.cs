@@ -97,12 +97,16 @@ public sealed partial class MediaRelay
 
     // Some file servers cap a valid 206 (for example, to 1 MiB). Keep requesting only the
     // missing bytes. Refuse tiny non-final slices to bound request amplification.
-    private async Task<Segment?> OpenRangeAsync(WebMedia file, MediaPrefix? cache, long from, long to, CancellationToken ct)
+    private Task<Segment?> OpenRangeAsync(WebMedia file, MediaPrefix? cache, long from, long to, CancellationToken ct) =>
+        OpenRangeAsync(_http, file, cache, from, to, ct);
+
+    private static async Task<Segment?> OpenRangeAsync(HttpClient http, WebMedia file, MediaPrefix? cache, long from,
+        long to, CancellationToken ct)
     {
         HttpResponseMessage? response = null;
         try
         {
-            var fetched = await OpenAsync(_http, file, false, new RangeHeaderValue(from, to), false, ct, speculative: true)
+            var fetched = await OpenAsync(http, file, false, new RangeHeaderValue(from, to), false, ct, speculative: true)
                 .ConfigureAwait(false);
             response = fetched.Response;
             var headers = response.Content.Headers;

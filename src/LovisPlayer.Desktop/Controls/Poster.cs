@@ -16,16 +16,18 @@ internal static class Poster
         VerticalAlignment = VerticalAlignment.Center
     };
 
-    public static async Task LoadAsync(Image target, Artwork? art, ArtCache images, CancellationToken token)
+    public static async Task LoadAsync(Image target, Artwork? art, ArtCache images, CancellationToken token,
+        bool memoryOnly = false)
     {
         if (art == null) return;
         try
         {
-            var pending = images.GetAsync(art, token);
+            var pending = images.GetAsync(art, token, memoryOnly);
             bool animate = !pending.IsCompletedSuccessfully;
             var bitmap = await pending;
             if (token.IsCancellationRequested || bitmap == null) return;
             target.Source = bitmap;
+            if (art.VisibleOnly && target.Tag is FrameworkElement placeholder) placeholder.Visibility = Visibility.Hidden;
             if (animate) Fade(target, 200);
         }
         catch (OperationCanceledException) { }
@@ -35,18 +37,30 @@ internal static class Poster
     public static void WhenNearViewport(Image image, Artwork art, ArtCache cache, CancellationToken ct)
     {
         ScrollViewer? scroller = null;
+        Window? window = null;
         CancellationTokenSource? reader = null;
         double firstOffset = 0, lastOffset = double.PositiveInfinity;
 
         void StopWatching()
         {
             if (scroller != null) scroller.ScrollChanged -= Moved;
+            if (window != null) window.StateChanged -= WindowChanged;
+            image.IsVisibleChanged -= VisibilityChanged;
             scroller = null;
+            window = null;
         }
+
+        void WindowChanged(object? sender, EventArgs e) => Check();
+        void VisibilityChanged(object sender, DependencyPropertyChangedEventArgs e) => Check();
 
         void Unloaded(object sender, RoutedEventArgs args)
         {
             StopWatching();
+            CancelReader();
+        }
+
+        void CancelReader()
+        {
             // Virtualized shelves routinely remove cards from a live page. Relinquish
             // just this reader so a new row never waits behind six obsolete transfers.
             var old = reader;
@@ -58,12 +72,24 @@ internal static class Poster
         {
             using var request = CancellationTokenSource.CreateLinkedTokenSource(ct);
             reader = request;
-            try { await LoadAsync(image, art, cache, request.Token); }
+            try
+            {
+                // Ignore transient rows that just pass through during a wheel gesture.
+                if (art.VisibleOnly)
+                {
+                    await LoadAsync(image, art, cache, request.Token, memoryOnly: true);
+                    if (image.Source != null) return;
+                    await Task.Delay(180, request.Token);
+                }
+                await LoadAsync(image, art, cache, request.Token);
+            }
+            catch (OperationCanceledException) { }
             finally
             {
                 if (reader == request)
                 {
                     reader = null;
+                    StopWatching();
                     if (image.Source != null || ct.IsCancellationRequested)
                     {
                         image.Loaded -= Loaded;
@@ -79,7 +105,7 @@ internal static class Poster
             // During a smooth scroll the same far-away cards receive an event
             // every frame. Recompute their transforms only near the load band,
             // or when an extent/viewport change could have reflowed the wall.
-            if (!ct.IsCancellationRequested && args.ExtentHeightChange == 0 && args.ExtentWidthChange == 0 &&
+            if (!art.VisibleOnly && !ct.IsCancellationRequested && args.ExtentHeightChange == 0 && args.ExtentWidthChange == 0 &&
                 args.ViewportHeightChange == 0 && args.ViewportWidthChange == 0 &&
                 (args.VerticalOffset < firstOffset || args.VerticalOffset > lastOffset)) return;
             Check();
@@ -87,7 +113,24 @@ internal static class Poster
 
         void Check()
         {
-            if (ct.IsCancellationRequested) { StopWatching(); return; }
+            if (ct.IsCancellationRequested) { StopWatching(); CancelReader(); return; }
+            if (art.VisibleOnly)
+            {
+                // An empty centered Image has zero size. Intersect the actual frame with
+                // the viewport, without the overscan used by ordinary library artwork.
+                var frame = VisualTreeHelper.GetParent(image) as FrameworkElement ?? image;
+                var visible = image.IsVisible && window?.WindowState != WindowState.Minimized &&
+                    scroller != null && scroller.IsAncestorOf(frame) &&
+                    Rect.Intersect(new Rect(scroller.RenderSize), frame.TransformToAncestor(scroller)
+                        .TransformBounds(new Rect(frame.RenderSize))) is { Width: > 0, Height: > 0 };
+                if (!visible)
+                {
+                    CancelReader();
+                    return;
+                }
+                if (reader == null && image.Source == null) _ = ReadAsync();
+                return;
+            }
             if (scroller != null && scroller.ActualHeight > 0)
             {
                 if (!scroller.IsAncestorOf(image)) { StopWatching(); return; }
@@ -113,6 +156,12 @@ internal static class Poster
             {
                 scroller = viewer;
                 scroller.ScrollChanged += Moved;
+            }
+            if (art.VisibleOnly)
+            {
+                window = Window.GetWindow(image);
+                if (window != null) window.StateChanged += WindowChanged;
+                image.IsVisibleChanged += VisibilityChanged;
             }
             Check();
         }
@@ -186,6 +235,7 @@ internal static class Poster
             }.Space(12, 8, 12)));
         ((StackPanel)frame.Children[0]).VerticalAlignment = VerticalAlignment.Center;
         var image = Cover();
+        if (model.Art?.VisibleOnly == true) image.Tag = frame.Children[0];
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
         frame.Children.Add(image);
 
@@ -226,11 +276,12 @@ internal static class Poster
         }
         frame.Children.Add(hover);
         var title = Txt(model.Title, 14, "Text", true);
-        var info = Column(new RatioBox(wide ? 16d / 9 : 2d / 3) { Child = frame },
+        var info = Column(new RatioBox(model.Fallback == Glyph.Photo ? 4d / 3 : wide ? 16d / 9 : 2d / 3) { Child = frame },
             title.Space(top: 8), Txt(model.Subtitle, 13, "Muted").Space(top: 4, bottom: 4));
         var button = LinkTo(info, model.Title, model.Click);
         if (center != null) HorizontalShelf.RegisterCenterAction(button, center);
-        string? action = model.Play != null ? null : model.Fallback == Glyph.Folder ? "打开媒体库" : "查看详情";
+        string? action = model.Play != null ? null : model.Fallback == Glyph.Folder ? "打开媒体库" :
+            model.Fallback == Glyph.Photo ? "查看图片" : "查看详情";
         AutomationProperties.SetHelpText(button, Format.Join(action, model.Subtitle, model.Badge));
         void Highlight(bool active)
         {

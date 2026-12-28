@@ -83,6 +83,7 @@ public partial class MainWindow : Window
         {
             _cancelRefresh?.Invoke();
             _closed = true;
+            ClosePictures();
             _updateRequest?.Cancel();
             FinishSidebarMotion();
             _searchTimer.Stop();
@@ -95,6 +96,11 @@ public partial class MainWindow : Window
         };
         MouseDown += (_, e) =>
         {
+            if (_pictures != null)
+            {
+                if (e.ChangedButton == MouseButton.XButton1) ClosePictures();
+                return;
+            }
             if (e.ChangedButton == MouseButton.XButton1) Move(-1);
             if (e.ChangedButton == MouseButton.XButton2) Move(1);
         };
@@ -179,6 +185,7 @@ public partial class MainWindow : Window
 
     private async Task RenderAsync(double restoreOffset = 0, bool forceRefresh = false, bool keepVisible = false)
     {
+        ClosePictures();
         _cancelRefresh?.Invoke();
         keepVisible &= Scroller.Content == Page && Busy.Visibility != Visibility.Visible && Page.Children.Count > 0;
         var previous = keepVisible ? _page : null;
@@ -269,7 +276,13 @@ public partial class MainWindow : Window
             Page.Spotlight = null;
             UpdateHeader();
             Page.Children.Clear();
-            if (error is ServiceException { Unauthorized: true } && Emby != null && route.Kind != Section.Folder)
+            if (route.Source is { Kind: SourceKind.PikPak } drive &&
+                error is ServiceException { Status: System.Net.HttpStatusCode.Unauthorized })
+            {
+                InvalidatePages();
+                Empty("PikPak 需要重新授权", Failure(error), "重新授权", () => AddPikPak(drive), Glyph.Lock);
+            }
+            else if (error is ServiceException { Unauthorized: true } && Emby != null && route.Kind != Section.Folder)
             {
                 InvalidatePages();
                 _views = [];
@@ -414,6 +427,7 @@ public partial class MainWindow : Window
     private void OnKey(object sender, KeyEventArgs e)
     {
         if (e.Handled || _player != null || Sheet.OwnsInput(this, e)) return;
+        if (_pictures != null) { _pictures.HandleKey(e); return; }
         if (Keyboard.Modifiers == ModifierKeys.Control)
         {
             switch (e.Key)

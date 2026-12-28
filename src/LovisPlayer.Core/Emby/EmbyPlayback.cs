@@ -152,6 +152,17 @@ public sealed partial class EmbyClient
         return new PlaybackTicket(item.Id, source, session, media, subtitles, transcode) { Audio = audio };
     }
 
+    // Ask Emby to extract just this stream. Never download the whole video again for translation.
+    public WebMedia SubtitleStream(PlaybackTicket ticket, int index)
+    {
+        if (index < 0 || ticket.Transcoding || string.IsNullOrWhiteSpace(ticket.Source.Id))
+            throw new InvalidDataException("此版本无法单独提取字幕，请选择外挂文字字幕。");
+        var track = ticket.Source.MediaStreams?.FirstOrDefault(t => t is { Type: "Subtitle" } && t.Index == index);
+        if (track is { DeliveryMethod: "External", DeliveryUrl.Length: > 0 }) return PlaybackMedia(Resolve(track.DeliveryUrl));
+        return PlaybackMedia(new Uri(_root,
+            $"Videos/{E(ticket.ItemId)}/{E(ticket.Source.Id)}/Subtitles/{index}/Stream.srt"));
+    }
+
     // The API sometimes returns /emby/... and sometimes /Videos/... behind a reverse proxy.
     private Uri Resolve(string path)
     {

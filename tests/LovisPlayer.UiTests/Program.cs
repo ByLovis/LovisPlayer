@@ -31,7 +31,7 @@ internal static partial class Program
             });
         bool live = args is ["--live" or "--live-seek", _, ..];
         var background = new BackgroundWindows(wpf);
-        if (args is ["--capture" or "--layout", _] or ["--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--tracks" or "--library-selection" or "--video-glass", "--capture", _] or ["--live" or "--tracks", _, "--capture", _])
+        if (args is ["--capture" or "--layout", _] or ["--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--translation" or "--tracks" or "--library-selection" or "--video-glass" or "--pikpak", "--capture", _] or ["--live" or "--tracks", _, "--capture", _])
         {
             _captures = Path.GetFullPath(args[^1]);
             Directory.CreateDirectory(_captures);
@@ -60,6 +60,14 @@ internal static partial class Program
             {
                 if (args is ["--driver-host"] or ["--driver-host", "player"]) await DriverHost.RunAsync(args.Length == 2);
                 else if (args is ["--driver-host", ..]) throw new TestFailure("Usage: --driver-host [player]");
+                else if (args is ["--live-captions", var model, var media, var expected])
+                    await LiveCaptionTests.RunAsync(model, media, expected);
+                else if (args is ["--caption-checks"])
+                {
+                    await CaptionChecksAsync();
+                    await SubtitlePositionTests.RunAsync();
+                }
+                else if (args is ["--live-captions", ..]) throw new TestFailure("Usage: --live-captions <tiny.bin> <clip> <expected>");
                 else if (args is ["--live-seek", var origin]) await LiveTransportTests.RunAsync(origin, ReadSecret);
                 else if (args is ["--live-seek", ..]) throw new TestFailure("Usage: --live-seek https://emby.example.org");
                 else if (args is ["--danmu-render"])
@@ -75,7 +83,9 @@ internal static partial class Program
                     await PlayerPerformanceTests.RunControlsAsync(primaryControls, onPrimary: true);
                 else if (args is ["--measure-player", var fixtures]) await PlayerPerformanceTests.RunAsync(fixtures);
                 else if (args is ["--samples", var directory]) await SamplePackTests.RunAsync(directory);
+                else if (args is ["--pikpak"] or ["--pikpak", "--capture", _]) await PikPakAsync();
                 else if (args is ["--subtitle-position"] or ["--subtitle-position", "--capture", _]) await SubtitlePositionTests.RunAsync();
+                else if (args is ["--translation"] or ["--translation", "--capture", _]) await SubtitleTranslationAsync();
                 else if (args is ["--sidebar"] or ["--sidebar", "--capture", _]) await SurfaceChecksAsync(sidebarOnly: true);
                 else if (args is ["--measure-library"]) await SurfaceChecksAsync(measure: true);
                 else if (args is ["--surfaces"] or ["--surfaces", "--capture", _]) await SurfaceChecksAsync();
@@ -121,6 +131,7 @@ internal static partial class Program
 
     private static async Task StartAsync(string? liveOrigin, bool stress, bool layoutOnly)
     {
+        if (liveOrigin == null && !layoutOnly) await CaptionChecksAsync();
         string root = Path.Combine(Path.GetTempPath(), "LovisPlayer-test-" + Guid.NewGuid().ToString("N"));
         var offline = liveOrigin == null ? new LibraryHandler() : null;
         if (layoutOnly || _captures != null) offline?.UseTitleArt();
@@ -311,11 +322,13 @@ internal static partial class Program
                 await SettingsStoreTests.RunAsync();
                 await AccountFlowTests.RunAsync();
                 await FolderTests.RunAsync();
+                await PikPakAsync();
                 await ThumbnailTests.RunAsync();
                 await ArtworkTests.RunAsync();
                 await PlayerAsync(services, root);
                 await InterruptedStreamTests.RunAsync();
                 await PlayerControlsTests.RunAsync();
+                await SubtitleTranslationAsync();
                 await TransportTests.RunAsync();
                 await ResizeTests.RunAsync();
                 await SmoothScrollTests.RunAsync();

@@ -8,7 +8,7 @@ Windows 上的 Emby 客户端和本地播放器，基于 [mpv](https://mpv.io/) 
 
 ## 开始使用
 
-两个版本都适用于 Windows x64，自带播放内核和 .NET 运行时。
+[已发布的 0.5.8](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.8) 提供安装版和免安装版，均适用于 Windows x64，自带播放内核和 .NET 运行时。
 
 - **安装版**　运行 `*-Setup-x64.exe`，安装后从开始菜单启动。
 - **免安装版**　完整解压 `*-win-x64.zip`，双击 `LovisPlayer.exe`。
@@ -25,6 +25,18 @@ Windows 上的 Emby 客户端和本地播放器，基于 [mpv](https://mpv.io/) 
 
 ![播放界面，底部可切换音轨、字幕和播放队列](docs/images/video-glass.png)
 
+## 0.5.9 开发版
+
+以下功能已合入源码，尚未发布。要提前试用，请按下方说明构建。
+
+- **[AI 字幕翻译](docs/Guide.md#ai-字幕翻译)**　在「设置 → 音轨与字幕 → 配置翻译」填写兼容 OpenAI 的服务。播放时选中文字字幕，开启翻译即可上下对照译文和原文。字幕会发送给所选服务，服务商可能收费。
+- **[实时字幕](docs/Guide.md#实时字幕)**　影片没有字幕时，打开「字幕 → 实时字幕」，按需下载或导入模型。whisper.cpp 在本机转写当前音轨，支持 CPU 和 Vulkan。转写结果不会自动发给翻译服务。
+- **[PikPak](docs/Sources.md#pikpak)**　在「媒体源」选择「连接 PikPak」，通过系统浏览器完成官方授权。可以只读浏览个人网盘、查看图片、预览和播放视频。
+
+[双语字幕预览](docs/images/ai-subtitles.png) · [配置翻译](docs/images/ai-translation-settings.png) · [播放时管理翻译](docs/images/ai-translation-player.png) · [PikPak 目录示例](docs/images/pikpak-folder.png)
+
+双语预览使用模拟翻译接口和原创全景短片，字幕由播放器实际渲染。
+
 ## 从源码构建
 
 在 Windows x64 上打开 PowerShell，进入项目目录。
@@ -39,7 +51,7 @@ Windows 上的 Emby 客户端和本地播放器，基于 [mpv](https://mpv.io/) 
 
 LovisPlayer 自有代码采用 [GPL-3.0-or-later](LICENSE)。第三方组件遵循[各自的许可](THIRD-PARTY-NOTICES.md)。
 
-[隐私说明](PRIVACY.md) · [参与开发](CONTRIBUTING.md) · [报告安全问题](SECURITY.md)
+[隐私说明](PRIVACY.md) · [服务条款](TERMS.md) · [参与开发](CONTRIBUTING.md) · [报告安全问题](SECURITY.md)
 
 友情链接　[LINUX DO](https://linux.do/)
 

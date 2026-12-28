@@ -55,10 +55,28 @@ function Invoke-LovisDotnet {
     }
 }
 
-function Assert-LovisLibraries([string]$Directory) {
-    foreach ($name in $libraryHashes.Keys) {
+# Whisper.net 1.9.6 ships different builds of the same DLLs for CPU and Vulkan.
+# Pin each backend independently, including the files used by the UI test worker.
+$captionHashes = @{
+    'runtimes/win-x64/ggml-base-whisper.dll' = 'b98e1f869d020146a5135265133e82cfcf12c651e414349a72b95496cb3a1e78'
+    'runtimes/win-x64/ggml-cpu-whisper.dll' = 'ed7d9db2d2759baf364e7727d29b0900786665f7eb2f290dfb4bc85fa2944616'
+    'runtimes/win-x64/ggml-whisper.dll' = '036c54a30f328ae56e8101d407e505616e4f4edeb27b908601bd04f8a28d6a99'
+    'runtimes/win-x64/whisper.dll' = '0058bc8adaedfe007ab91bc9900ab62630b5c3b6ed278331ee80e02396a2b388'
+    'runtimes/vulkan/win-x64/ggml-base-whisper.dll' = 'c93203d665cc1dff6d8a30887780f714dbad488dff35e77bb69d7580c6507bc3'
+    'runtimes/vulkan/win-x64/ggml-cpu-whisper.dll' = '06fc010ea462f92024dc15e60d83566be7b9349033009d26e0b5764934df25b6'
+    'runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll' = 'c580e2310b6bd5b5e76b07830abf2347014cda6008f6d51ee74ca20119955239'
+    'runtimes/vulkan/win-x64/ggml-whisper.dll' = '33ba7c112cc450dcc8a10678bc155f8acc8988938522c43986ef27f20fdad34e'
+    'runtimes/vulkan/win-x64/whisper.dll' = '8292f1e4134e2983d341d3d4a5cc666807793bc8e1136eee0756ffd23ac54006'
+}
+$vadHash = '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987'
+if ((Get-FileHash -LiteralPath (Join-Path $root 'src/LovisPlayer.Desktop/Assets/ggml-silero-v6.2.0.bin')).Hash -ne $vadHash) {
+    throw 'Unexpected embedded Silero VAD model.'
+}
+
+function Assert-LovisLibraries([string]$Directory, [hashtable]$Hashes) {
+    foreach ($name in $Hashes.Keys) {
         $path = Join-Path $Directory $name
-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $libraryHashes[$name]) {
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Hashes[$name]) {
             throw "Unexpected native library: $path"
         }
     }
@@ -87,7 +105,8 @@ function Publish-LovisPackage {
                 throw "Package is missing $required"
             }
         }
-        Assert-LovisLibraries $product
+        Assert-LovisLibraries $product $libraryHashes
+        Assert-LovisLibraries $product $captionHashes
 
         if ($SigningThumbprint) {
             $application = Join-Path $product 'LovisPlayer.exe'
@@ -111,21 +130,22 @@ function Publish-LovisPackage {
             finally { $probe.Dispose() }
         }
 
-        foreach ($file in @('LICENSE', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md')) {
+        foreach ($file in @('LICENSE', 'PRIVACY.md', 'TERMS.md', 'THIRD-PARTY-NOTICES.md')) {
             Copy-Item -LiteralPath (Join-Path $root $file) -Destination $product
         }
         Copy-Item -LiteralPath (Join-Path $root 'licenses') -Destination $product -Recurse
         $docs = Join-Path $product 'docs'
         $null = [IO.Directory]::CreateDirectory($docs)
-        foreach ($document in @('Playback.md', 'Sources.md', 'Timeline.md', 'HDR10.md', 'Dependencies.md', 'Artwork.md', 'Glass.md', 'BackgroundTesting.md', 'Verification.md', 'Samples.md')) {
+        foreach ($document in @('Playback.md', 'Sources.md', 'Timeline.md', 'HDR10.md', 'Dependencies.md', 'Artwork.md', 'Glass.md', 'BackgroundTesting.md', 'Verification.md', 'Samples.md', 'LiveCaptions.md')) {
             $body = [IO.File]::ReadAllText((Join-Path $root "docs\$document"))
             $body = $body.Replace('(../src/LovisPlayer.Desktop/Assets/HDR10.mp4)', '(../Assets/HDR10.mp4)')
+            $body = $body.Replace('](Guide.md', '](../README.md')
             # The runnable package has no source tree. Preserve the reference names as plain text.
             $body = $body -replace '\[([^\]]+)\]\(\.\./((?:tools|tests)/[^)]+|global\.json)\)', '$1 ($2)'
             [IO.File]::WriteAllText((Join-Path $docs $document), $body, [Text.UTF8Encoding]::new($false))
         }
         $guide = [IO.File]::ReadAllText((Join-Path $root 'docs\Guide.md'))
-        $guide = $guide -replace '\]\(([A-Za-z0-9-]+\.md)\)', '](docs/$1)'
+        $guide = $guide -replace '\]\(([A-Za-z0-9-]+\.md(?:#[^)]+)?)\)', '](docs/$1)'
         [IO.File]::WriteAllText((Join-Path $product 'README.md'), $guide, [Text.UTF8Encoding]::new($false))
 
         # Zip only the freshly staged build, never files added to dist by a previous run or the user.
@@ -187,7 +207,14 @@ try {
         'vulkan-1.dll' = (Get-FileHash -LiteralPath $deps.Vulkan -Algorithm SHA256).Hash
     }
     foreach ($app in 'src\LovisPlayer.Desktop', 'tests\LovisPlayer.Tests', 'tests\LovisPlayer.UiTests') {
-        Assert-LovisLibraries "$app\bin\$Configuration\net10.0-windows"
+        $output = "$app\bin\$Configuration\net10.0-windows"
+        Assert-LovisLibraries $output $libraryHashes
+        if ($app -ne 'tests\LovisPlayer.Tests') {
+            Assert-LovisLibraries $output $captionHashes
+            if (-not (Test-Path -LiteralPath (Join-Path $output 'LovisPlayer.exe') -PathType Leaf)) {
+                throw "Missing caption worker entry point in $output."
+            }
+        }
     }
     Write-Host "Verified app and test dependencies. libmpv SHA-256: $($libraryHashes['libmpv-2.dll'])"
     if ($Test) { Invoke-LovisDotnet @("tests\LovisPlayer.Tests\bin\$Configuration\net10.0-windows\LovisPlayer.Tests.dll") }

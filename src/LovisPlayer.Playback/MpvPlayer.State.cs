@@ -211,6 +211,7 @@ public sealed partial class MpvPlayer
                     Field("ff-index").Kind == Kind.Int64 ? (int)Field("ff-index").Int64 : null,
                     secondary > 0 && Field("type").Text == "sub" && Field("id").Int64 == secondary)
                 {
+                    Translated = Field("type").Text == "sub" && _current?.Translation?.Id == Field("id").Int64,
                     Profile = Field("codec-profile").Text,
                     DolbyVisionProfile = Field("dolby-vision-profile").Int64 is > 0 and <= 127
                         ? (int)Field("dolby-vision-profile").Int64 : null,

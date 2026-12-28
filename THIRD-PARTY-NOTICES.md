@@ -34,6 +34,13 @@ Portions of this software are copyright © 2026 The FreeType Project (www.freety
 
 `vulkan-1.dll` 是播放内核的依赖。它来自 [LunarG 的 x64 运行时组件](https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/VulkanRT-X64-1.4.370.0-Components.zip)，放在程序目录，不安装系统组件。SHA-256 为 `9498883131ff5cf0519700bdcda52713c917b2355cc277af8fade5fd2fe45969`。版权归 The Khronos Group Inc.、LunarG, Inc.、Valve Corporation 及其他贡献者所有。见[加载器源码](https://github.com/KhronosGroup/Vulkan-Loader/tree/664d675319b3b59671709f9af46563ac65a51e6b)、[运行时声明](licenses/VulkanRT-License.txt)和[加载器许可](licenses/Vulkan-Loader-LICENSE.txt)。
 
+## 本地实时字幕
+
+- [Whisper.net 1.9.6](https://github.com/sandrohanea/whisper.net) 及其 Windows x64 CPU、Vulkan 运行库，见 [Whisper.net 许可](licenses/whisper-net-license.txt) 和 [whisper.cpp / GGML 许可](licenses/whisper-license.txt)。
+- [Microsoft.Extensions.AI.Abstractions 11.1.0](https://www.nuget.org/packages/Microsoft.Extensions.AI.Abstractions/11.1.0) 为绑定库的依赖，见 [Microsoft Extensions 许可](licenses/microsoft-extensions-license.txt)。
+- 随播放器嵌入的 [Silero VAD 6.2.0 GGML 文件](https://huggingface.co/ggml-org/whisper-vad/tree/9ffd54a1e1ee413ddf265af9913beaf518d1639b) 来自 ggml-org，见 [Silero 许可](licenses/silero-license.txt)。SHA-256 为 `2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987`。
+- [Whisper 多语言模型](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) 由用户按需下载或导入，不含在源码包和便携包内，见 [OpenAI Whisper 许可](licenses/openai-license.txt)。
+
 ## Microsoft .NET 10.0.16
 
 以下条目适用于随包携带 .NET 运行时的 win-x64 自包含构建。两个 Microsoft 运行时包的元数据都标注 MIT，并指向同一个[上游源码提交](https://github.com/dotnet/dotnet/tree/70751fcf866e05a69b085a8d9e233b5da81aef80)。构建用 SDK 与运行时包分开管理。

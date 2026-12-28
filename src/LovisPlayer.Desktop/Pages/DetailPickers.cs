@@ -104,6 +104,10 @@ internal sealed class DetailPickers : Grid
             if (!audio.Any(t => t.Index == streams.AudioIndex)) streams = streams with { AudioIndex = null };
             if (streams.SubtitleIndex >= 0 && !subtitles.Any(t => t.Index == streams.SubtitleIndex))
                 streams = streams with { SubtitleIndex = null };
+            var translation = _options.SubtitleTranslation;
+            var translatable = subtitles.Where(t => translation.Configured && SubtitleCue.IsText(t.Codec)).ToArray();
+            if (streams.TranslateSubtitle && !translatable.Any(t => t.Index == streams.SubtitleIndex))
+                streams = streams with { TranslateSubtitle = false };
 
             void Apply(StreamSelection value, bool user = true)
             {
@@ -122,14 +126,29 @@ internal sealed class DetailPickers : Grid
             }
             if (subtitles.Length > 0 || audio.Length > 0 || source != null)
             {
-                int current = streams.SubtitleIndex == StreamSelection.SubtitlesOff ? 1 :
-                    streams.SubtitleIndex == null ? 0 : Array.FindIndex(subtitles, t => t.Index == streams.SubtitleIndex) + 2;
-                var options = Labels(subtitles, source?.DefaultSubtitleStreamIndex).Prepend("关闭").Prepend("自动");
-                var combo = Choices(options, current, i => Apply(_playback.Streams with
+                var labels = Labels(subtitles, source?.DefaultSubtitleStreamIndex).ToArray();
+                var options = new List<(string Label, int? Index, bool Translate)> { ("自动", null, false), ("关闭", -1, false) };
+                options.AddRange(subtitles.Select((t, i) => (labels[i], (int?)t.Index, false)));
+                string target = SubtitleTranslationDialog.LanguageName(translation.Target(
+                    SubtitleTranslationDialog.UiLanguage(Application.Current.MainWindow ?? (FrameworkElement)this)));
+                foreach (var track in translatable)
+                    options.Add(($"AI 翻译 · {labels[Array.IndexOf(subtitles, track)]} → {target}", track.Index, true));
+                int current = options.FindIndex(o => o.Index == streams.SubtitleIndex && o.Translate == streams.TranslateSubtitle);
+                var combo = Choices(options.Select(o => o.Label), current, i => Apply(_playback.Streams with
                 {
-                    SubtitleIndex = i switch { 0 => null, 1 => StreamSelection.SubtitlesOff, _ => subtitles[i - 2].Index }
+                    SubtitleIndex = options[i].Index,
+                    TranslateSubtitle = options[i].Translate
                 }));
-                AddPicker(combo, "字幕", "播放字幕", i => i < 2 ? [] : MediaFileFacts.TrackSummaries(subtitles, i - 2));
+                AddPicker(combo, "字幕", "播放字幕", i =>
+                {
+                    if (i < 2) return [];
+                    if (!options[i].Translate) return MediaFileFacts.TrackSummaries(subtitles, i - 2);
+                    var track = translatable[i - 2 - subtitles.Length];
+                    string from = MediaFileFacts.Language(track);
+                    if (from.Length == 0 || translatable.Count(t => MediaFileFacts.Language(t) == from) > 1)
+                        from = $"#{track.Index}";
+                    return [$"AI · {from} → {target}", $"AI {from}→{target}", $"AI {from}", $"AI #{track.Index}"];
+                });
             }
             Visibility = Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         }

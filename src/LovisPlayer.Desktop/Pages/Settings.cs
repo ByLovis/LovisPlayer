@@ -86,6 +86,13 @@ public partial class MainWindow
                     Setting("语言偏好", "按优先顺序匹配音轨与字幕的语言代码。留空时使用媒体默认选择。",
                         () => Btn("编辑语言", LanguageSettings), "编辑语言"),
                     Toggle("音频直通", "仅用于支持 AC-3、DTS 或 TrueHD 的外接解码设备。", player.Passthrough, v => player.Passthrough = v)),
+                new SettingsGroup("AI 字幕翻译",
+                    Setting("翻译接口与目标语言", "在单集字幕列表中开启在线翻译。译文在上，原文在下，已完成的译文保存在本机。",
+                        () => Btn("配置翻译", () =>
+                        {
+                            if (SubtitleTranslationDialog.Create(this, _app).ShowDialog() == true) InvalidatePages();
+                        }),
+                        "配置翻译 大模型 API 密钥 OpenAI 双语字幕")),
                 new SettingsGroup("字幕显示",
                     Toggle("显示字幕", "自动查找内封、外挂和同名字幕。", player.Subtitles, v => player.Subtitles = v),
                     Numeric("字幕大小", "按原始字号缩放。", .5, 2.5, player.SubtitleScale, .1, "×", x => player.SubtitleScale = x)),

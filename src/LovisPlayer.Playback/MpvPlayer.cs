@@ -318,6 +318,7 @@ public sealed partial class MpvPlayer : IAsyncDisposable
         public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public long Entry { get; set; }
         public PlaybackInput? Input { get; set; }
+        public SubtitlePair? Translation { get; set; }
         public bool DvdEof { get; set; }
         public long DvdEndCheckAt { get; set; }
 

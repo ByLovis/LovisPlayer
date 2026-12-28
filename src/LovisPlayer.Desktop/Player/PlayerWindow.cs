@@ -235,6 +235,7 @@ internal sealed partial class PlayerWindow : Window
         _videoGlass?.Sync(null);
         SamplePosition();
         if (_preload != null && !_preload.Matches(_items[index])) EndPreload();
+        CancelTranslation();
         _itemLife?.Cancel();
         _itemLife?.Dispose();
         _itemLife = new CancellationTokenSource();
@@ -254,6 +255,7 @@ internal sealed partial class PlayerWindow : Window
         _chapters = ChapterTimeline.Empty;
         _ui.Skip.Visibility = Visibility.Collapsed;
         _ui.Message.Visibility = Visibility.Collapsed;
+        ResetSpeech();
         ResetComments();
         _ui.Timeline.Value = 0;
         ResetTelemetry();
@@ -468,6 +470,12 @@ internal sealed partial class PlayerWindow : Window
             }
             catch (Exception ex) { if (!ct.IsCancellationRequested) Message("有外挂字幕无法读取  " + Failure(ex)); }
         }
+        if (!ct.IsCancellationRequested && !chosen && !_subChosen && session.Item.Streams.TranslateSubtitle &&
+            session.Subtitles.Any(s => s.Index == requested))
+        {
+            _subChosen = true;
+            Message("未能载入所选原字幕，未开始翻译。");
+        }
     }
 
     private async Task<int?> FindExternalAsync(string address, string type, CancellationToken ct)
@@ -570,6 +578,7 @@ internal sealed partial class PlayerWindow : Window
         _ui.Timeline.IsEnabled = false;
         _ui.Timeline.CancelGesture();
         ResetTelemetry();
+        ResetSpeech();
         EndPreload();
         _itemLife?.Cancel();
         _ui.Danmaku.Clear();
@@ -757,6 +766,7 @@ internal sealed partial class PlayerWindow : Window
         var state = State;
         _videoGlass?.Sync(state.LoadId == _loadId ? state : null, WindowState != WindowState.Minimized);
         if (!state.Loaded || state.LoadId != _loadId) return;
+        if (_speechSession != null) SyncSpeech(state);
         if (_pinned) FitPinnedVideo(state);
         if (_networkRate != null) UpdateNetworkSpeed(_session, state.Cache);
         if (_dragging && Now >= _holdAt) HoldForScrub(state);
@@ -784,11 +794,13 @@ internal sealed partial class PlayerWindow : Window
         int? edition = state.Editions.Count > 1 ? state.Editions.FirstOrDefault(e => e.Selected)?.Id : null;
         if (_editionId != edition)
         {
+            CancelTranslation();
             _editionId = edition;
             _skips = null;
             _cue = null;
             _pendingSeek = null;
         }
+        UpdateSubtitleTracks(state);
         _updating = true;
         if (Math.Abs(_duration - state.Duration) > .25 || _skips == null || chaptersChanged)
         {

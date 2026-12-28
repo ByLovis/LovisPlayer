@@ -4,7 +4,8 @@ using System.Windows.Media.Imaging;
 
 namespace LovisPlayer.Desktop.Services;
 
-internal sealed record Artwork(string Key, int Width, Func<CancellationToken, Task<byte[]>> Load, bool IsLogo = false)
+internal sealed record Artwork(string Key, int Width, Func<CancellationToken, Task<byte[]>> Load, bool IsLogo = false,
+    bool VisibleOnly = false)
 {
     public static Artwork? Server(EmbyClient client, ArtReference? art) => art == null ? null :
         new($"emby/{client.Server.Key}/{art.ItemId}/{art.Type}/{art.Index}/{art.Tag}/{art.Size}", art.Size, ct => client.ImageAsync(art, ct), art.Type == "Logo");
@@ -12,11 +13,14 @@ internal sealed record Artwork(string Key, int Width, Func<CancellationToken, Ta
     public static Artwork? Server(EmbyClient client, MediaItem item, ArtworkType type, int width) =>
         Server(client, EmbyClient.Artwork(item, type, width));
 
-    public static Artwork? File(FileLibrary files, LibrarySource source, LibraryEntry entry, int width)
+    public static Artwork? File(PlayerServices app, LibrarySource source, LibraryEntry entry, int width)
     {
+        if (source.Kind == SourceKind.PikPak) return app.PikPakArt.For(source, entry);
+        var files = app.Files;
         if (entry.Poster == null && entry.PosterPath == null)
             return entry.IsDisc ? null : Local(files, source, entry.Path, width, entry.Modified?.Ticks);
-        var key = $"file/{source.Key}/{entry.PosterPath ?? entry.Poster}/{entry.Modified?.Ticks}/{width}";
+        string? identity = entry.PosterPath ?? entry.Poster;
+        var key = $"file/{source.Key}/{identity}/{entry.Modified?.Ticks}/{width}";
         return new(key, width, async ct =>
         {
             FileResource resource = entry.PosterPath != null
@@ -83,7 +87,25 @@ internal sealed class ArtCache : IDisposable
         _maintenance = Task.Run(Trim);
     }
 
-    public async Task<BitmapSource?> GetAsync(Artwork art, CancellationToken ct)
+    private string CacheKey(string key) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(_generation + "/" + key)));
+
+    // One zero byte per reserved range. A cancelled or unsuccessful decode cannot get a fresh
+    // allowance by switching layouts, reopening the directory or restarting the application.
+    internal VideoPreviewBudget PreviewBudget(string identity)
+    {
+        string path = Path.Combine(_folder, CacheKey(identity) + ".probe");
+        var file = new FileInfo(path);
+        int used = file.Exists ? (int)Math.Min(file.Length, VideoPreviewBudget.MaxBlocks) : 0;
+        return new(used, () =>
+        {
+            using var counter = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+            if (counter.Length >= VideoPreviewBudget.MaxBlocks) throw new EndOfStreamException();
+            counter.WriteByte(0);
+        });
+    }
+
+    public async Task<BitmapSource?> GetAsync(Artwork art, CancellationToken ct, bool memoryOnly = false)
     {
         ct.ThrowIfCancellationRequested();
         string key;
@@ -92,13 +114,14 @@ internal sealed class ArtCache : IDisposable
         try
         {
             if (Volatile.Read(ref _disposed) != 0) return null;
-            key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(_generation + "/" + art.Key)));
+            key = CacheKey(art.Key);
             if (_memory.TryGetValue(key, out var node))
             {
                 _lru.Remove(node);
                 _lru.AddFirst(node);
                 return node.Value.Bitmap;
             }
+            if (memoryOnly) return null;
             if (!_pending.TryGetValue(key, out pending!))
             {
                 pending = new();
@@ -209,7 +232,13 @@ internal sealed class ArtCache : IDisposable
 
     private static BitmapSource Decode(byte[] data, Artwork art)
     {
-        int width = art.Width;
+        var image = DecodeBitmap(data, art.Width);
+        // A transparent 404 placeholder must never poison a month's disk cache.
+        return art.IsLogo ? LogoImage.Prepare(image) : image;
+    }
+
+    internal static BitmapSource DecodeBitmap(byte[] data, int width, bool photo = false)
+    {
         using var input = new MemoryStream(data, writable: false);
         var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
         var frame = decoder.Frames[0];
@@ -221,14 +250,38 @@ internal sealed class ArtCache : IDisposable
         image.StreamSource = new MemoryStream(data, writable: false);
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-        if (frame.PixelHeight > frame.PixelWidth * 2)
+        if (photo && frame.PixelHeight > frame.PixelWidth)
+            image.DecodePixelHeight = Math.Min(frame.PixelHeight, width);
+        else if (frame.PixelHeight > frame.PixelWidth * 2)
             image.DecodePixelHeight = Math.Min(frame.PixelHeight, Math.Clamp(width * 2, 128, 2880));
         else
             image.DecodePixelWidth = Math.Min(frame.PixelWidth, width);
         image.EndInit();
         image.Freeze();
-        // A transparent 404 placeholder must never poison a month's disk cache.
-        return art.IsLogo ? LogoImage.Prepare(image) : image;
+        if (photo && decoder is JpegBitmapDecoder)
+        {
+            try
+            {
+                if (frame.Metadata is BitmapMetadata meta && meta.GetQuery("/app1/ifd/{ushort=274}") is ushort orientation &&
+                    orientation is >= 2 and <= 8)
+                {
+                    var transform = new TransformGroup();
+                    if (orientation is 2 or 4 or 5 or 7) transform.Children.Add(new ScaleTransform(-1, 1));
+                    transform.Children.Add(new RotateTransform(orientation switch
+                    {
+                        3 or 4 => 180,
+                        5 or 8 => 270,
+                        6 or 7 => 90,
+                        _ => 0
+                    }));
+                    var rotated = new TransformedBitmap(image, transform);
+                    rotated.Freeze();
+                    return rotated;
+                }
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException) { }
+        }
+        return image;
     }
 
     public Task ClearAsync() => InvalidateAsync(clear: true);
@@ -285,7 +338,9 @@ internal sealed class ArtCache : IDisposable
         try
         {
             long used = 0;
-            foreach (var file in new DirectoryInfo(_folder).EnumerateFiles("*.art").OrderByDescending(f => f.LastWriteTimeUtc))
+            var directory = new DirectoryInfo(_folder);
+            var files = directory.EnumerateFiles("*.art").Concat(directory.EnumerateFiles("*.probe"));
+            foreach (var file in files.OrderByDescending(f => f.LastWriteTimeUtc))
             {
                 if (clear || file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30) || (used += file.Length) > MaxDisk)
                 {

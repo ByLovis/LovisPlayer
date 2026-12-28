@@ -222,7 +222,7 @@ internal static class AccountFlowTests
         return secret;
     }
 
-    private static async Task DialogAsync(MainWindow shell, Button open, string title, Func<Sheet, Task> act)
+    internal static async Task DialogAsync(MainWindow shell, Button open, string title, Func<Sheet, Task> act)
     {
         // ShowDialog pumps a nested dispatcher. Schedule the interaction first and close the modal
         // window even when an assertion fails, so the outer test can report the original failure.

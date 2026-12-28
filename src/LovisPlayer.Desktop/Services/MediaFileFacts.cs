@@ -28,7 +28,7 @@ internal sealed record MediaFileFacts(string Resolution, string Range, string Co
             $"{Code(audio)} {Layout(audio)}".Trim(), info.Container, info.Size);
     }
 
-    private static string Language(MediaTrack track) => track.Language?.Trim().ToLowerInvariant() switch
+    internal static string Language(MediaTrack track) => track.Language?.Trim().ToLowerInvariant() switch
     {
         "zh" or "zho" or "chi" or "cmn" => "中文",
         "zh-hans" or "zh-cn" or "chs" => "简体中文",

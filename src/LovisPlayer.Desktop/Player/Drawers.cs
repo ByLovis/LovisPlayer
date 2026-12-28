@@ -21,6 +21,9 @@ internal sealed partial class PlayerWindow
         _hdrHint = null;
         _subtitleToggle = _commentToggle = null;
         _primaryPlacement = _secondaryPlacement = null;
+        _translationStatus = null;
+        _translationRing = null;
+        _subtitleDrawerTracks = null;
     }
 
     // A shortcut can open a drawer in the middle of a gesture. Cancel the
@@ -63,6 +66,7 @@ internal sealed partial class PlayerWindow
         {
             "info" => "播放信息",
             "audio" => "音轨",
+            "speech" => "实时字幕",
             "sub" => "字幕",
             "comments" => "弹幕",
             "queue" => "播放队列",
@@ -79,6 +83,7 @@ internal sealed partial class PlayerWindow
                         () => { SetSpeed(rate); ClosePanel(); });
                 break;
             case "audio": TrackOptions(false); break;
+            case "speech": SpeechOptions(); break;
             case "sub": TrackOptions(true); break;
             case "comments": CommentOptions(); break;
             case "chapter": ChapterOptions(); break;
@@ -135,6 +140,12 @@ internal sealed partial class PlayerWindow
 
     private void SubtitlePlacement(IReadOnlyList<PlaybackTrack> tracks)
     {
+        if (TranslationActive)
+        {
+            _primaryPlacement = Adjust("双语字幕位置", 40, 100, _pairPosition, 1, "%",
+                n => SetSubtitlePosition(false, (int)Math.Round(n)));
+            return;
+        }
         // Keep placement above the variable-length track list, even on discs with many subtitles.
         _primaryPlacement = Adjust("主字幕位置", 0, 100, Settings.SubtitlePosition, 1, "%",
             n => SetSubtitlePosition(false, (int)Math.Round(n)));
@@ -166,27 +177,35 @@ internal sealed partial class PlayerWindow
 
     private void TrackOptions(bool subtitles)
     {
+        if (subtitles) Option("实时字幕", _speechOperation != null, () => PanelFor("speech"), Glyph.Subtitle);
         string type = subtitles ? "sub" : "audio";
         var tracks = State.Tracks.Where(t => t.Type == type).ToList();
         if (subtitles)
         {
             _subtitleToggle = ToggleSetting("显示字幕", SubtitlesEnabled, value => { if (value != SubtitlesEnabled) ToggleSubtitles(); });
+            TranslationControls();
             SubtitlePlacement(tracks);
             Option("载入外挂字幕", false, PickSubtitle, Glyph.Open);
         }
         Caption(subtitles ? "字幕轨道" : "音频轨道");
         if (tracks.Count == 0) Hint(subtitles ? "暂无字幕轨，可拖入 SRT、ASS、VTT 等文件。" : "此文件没有可用音轨。");
-        foreach (var track in tracks)
+        bool bilingual = subtitles && tracks.Any(t => t.Translated && t.Selected);
+        foreach (var track in tracks.OrderByDescending(t => t.Translated).ThenByDescending(t => bilingual && t.Secondary))
         {
-            Option(track.Label, track.Selected && !track.Secondary && (!subtitles || SubtitlesEnabled), () =>
+            string label = track.Translated ? $"主字幕 · {SubtitleTranslationDialog.LanguageName(track.Language)}（AI 翻译）" :
+                bilingual && track.Secondary ? "原文 · " + track.Label : track.Label;
+            Option(label, track.Selected && !track.Secondary && (!subtitles || SubtitlesEnabled), () =>
             {
                 Run(async () =>
                 {
                     var session = _session;
                     if (subtitles)
                     {
-                        _subChosen = true;
-                        if (track.Secondary) await Engine.SetAsync("secondary-sid", "no");
+                        if (track.Translated) { await ShowSubtitlesAsync(true); return; }
+                        await LeaveTranslationAsync();
+                        if (session != _session) return;
+                        if (State.Tracks.Any(t => t.Secondary && t.Id == track.Id))
+                            await Engine.SetAsync("secondary-sid", "no");
                         if (session != _session) return;
                         await ShowSubtitlesAsync(true);
                     }
@@ -198,13 +217,19 @@ internal sealed partial class PlayerWindow
                 ClosePanel();
             });
         }
-        if (subtitles && tracks.Count > 1)
+        if (subtitles && tracks.Count > 1 && !bilingual)
         {
             Caption("第二字幕");
             var choices = tracks.Where(t => !t.Selected || t.Secondary).ToList();
             var combo = Choices(new[] { "关闭" }.Concat(choices.Select(t => t.Label)), choices.FindIndex(t => t.Secondary) + 1,
-                i => Run(() => i == 0 ? Engine.SetAsync("secondary-sid", "no") :
-                    Task.WhenAll(ShowSubtitlesAsync(true), Engine.SetAsync("secondary-sid", choices[i - 1].Id.ToString()))));
+                i => Run(async () =>
+                {
+                    var session = _session;
+                    if (_translation != null) await LeaveTranslationAsync();
+                    if (session != _session) return;
+                    if (i != 0) await ShowSubtitlesAsync(true);
+                    if (session == _session) await Engine.SetAsync("secondary-sid", i == 0 ? "no" : choices[i - 1].Id.ToString());
+                }));
             AutomationProperties.SetName(combo, "第二字幕");
             Add(combo);
         }
@@ -213,6 +238,7 @@ internal sealed partial class PlayerWindow
         {
             if (subtitles) _subtitleDelay = n; else _audioDelay = n;
             Run(() => Engine.SetAsync(subtitles ? "sub-delay" : "audio-delay", Number(n)));
+            if (subtitles && TranslationActive) Run(() => Engine.SetAsync("file-local-options/secondary-sub-delay", Number(n)));
         });
         if (subtitles)
         {
@@ -220,6 +246,7 @@ internal sealed partial class PlayerWindow
             {
                 Settings.SubtitleScale = n;
                 Run(() => Engine.SetAsync("sub-scale", Number(n)));
+                if (TranslationActive) Run(() => Engine.SetAsync("file-local-options/secondary-sub-scale", Number(n)));
             });
         }
     }
@@ -234,8 +261,11 @@ internal sealed partial class PlayerWindow
     {
         Run(async () =>
         {
-            _subChosen = true;
+            var session = _session;
+            await LeaveTranslationAsync();
+            if (session != _session) return;
             await Engine.CommandAsync("sub-add", file, "select");
+            if (session != _session) return;
             await ShowSubtitlesAsync(true);
             Message("已载入字幕  " + Path.GetFileName(file));
             ClosePanel();
@@ -279,7 +309,11 @@ internal sealed partial class PlayerWindow
             foreach (var edition in snapshot.Editions)
                 Option(edition.Name, edition.Selected, () =>
                 {
-                    if (!edition.Selected) Run(() => Engine.SelectEditionAsync(edition.Id));
+                    if (!edition.Selected)
+                    {
+                        CancelTranslation();
+                        Run(() => Engine.SelectEditionAsync(edition.Id));
+                    }
                     ClosePanel();
                 });
         }

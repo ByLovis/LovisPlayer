@@ -14,6 +14,7 @@ public sealed record PlaybackTrack(
     public string Profile { get; init; } = "";
     public int? DolbyVisionProfile { get; init; }
     public bool AlbumArt { get; init; }
+    public bool Translated { get; init; }
 
     public string Label
     {
