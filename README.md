@@ -7,7 +7,7 @@
 
 Windows x64 上的 Emby 客户端与本地播放器
 
-[v0.5.11](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.11) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.11/LovisPlayer-0.5.11-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.11/LovisPlayer-0.5.11-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.11/SHA256SUMS.txt)
+[v0.5.12](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.12) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/LovisPlayer-0.5.12-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/LovisPlayer-0.5.12-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/SHA256SUMS.txt)
 
 [使用指南](docs/Guide.md) · [界面预览](docs/Screenshots.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/ByLovis/LovisPlayer/issues)
 
@@ -23,6 +23,7 @@ Windows x64 上的 Emby 客户端与本地播放器
 | --- | --- |
 | 本地 | 把文件拖到窗口，或按 `Ctrl + O` 选择文件，无需登录。 |
 | Emby | 在首页点「连接 Emby」。可同步进度、按季选集、跳过片头片尾、预载下一集。 |
+| 飞牛影视 | 在「媒体源」添加[局域网内的飞牛影视](docs/Guide.md#局域网连接飞牛影视实验性)，支持原文件播放、分季选集和进度同步。实验性功能。 |
 | 网盘 | 在「媒体源」连接 [PikPak](docs/Sources.md#pikpak)（只读）、WebDAV、OpenList / AList 或 Windows 共享。 |
 | 直链 | 按 `Ctrl + U` 或 `Ctrl + L`，粘贴视频或直播地址。默认不记入历史。 |
 
@@ -34,7 +35,7 @@ Windows x64 上的 Emby 客户端与本地播放器
 
 开启翻译后，字幕文字会发给你配置的服务。暂停时仍可能翻译已缓冲的对白并产生费用。[隐私说明](PRIVACY.md)
 
-![LovisPlayer 双语字幕效果和字幕设置](docs/images/ai-translation-player.png)
+![《潮汐以外》的双语字幕示例，中文译文「信号是从山那边传来的。」位于英文原文上方，右侧为字幕设置](docs/images/ai-translation-player.png)
 
 ## 播放与控制
 
@@ -61,3 +62,10 @@ LovisPlayer 自有代码采用 [GPL-3.0-or-later](LICENSE)。第三方组件遵�
 [服务条款](TERMS.md) · [参与开发](CONTRIBUTING.md) · [报告安全问题](SECURITY.md)
 
 © 2026 ByLovis　·　友情链接 [LINUX DO](https://linux.do/)
+
+## 贡献者
+
+<a href="https://github.com/ByLovis"><img src="https://avatars.githubusercontent.com/u/187276159?v=4&amp;s=96" width="48" height="48" alt="ByLovis"></a>
+<a href="https://github.com/huanjinm"><img src="https://avatars.githubusercontent.com/u/111633673?v=4&amp;s=96" width="48" height="48" alt="huanjinm"></a>
+
+[查看全部贡献者](https://github.com/ByLovis/LovisPlayer/graphs/contributors)

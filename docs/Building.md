@@ -86,6 +86,7 @@ $ui = "tests\LovisPlayer.UiTests\bin\Release\net10.0-windows\LovisPlayer.UiTests
 
 ## 发布前
 
+- 在更新日志和 GitHub Release 正文中为社区贡献注明原作者的 GitHub 用户名和对应的 PR 链接，首次贡献时补上 README 末尾的头像。
 - 核对发布目录中的 `runtimes\win-x64` 与 `runtimes\vulkan\win-x64`。两者都需随安装版和免安装版分发。不要打包个人模型、翻译密钥、网盘凭据或缓存。
 - PikPak 使用公共客户端与 PKCE，回调为 `http://127.0.0.1:17896/callback`。自行分发派生应用时，请使用自己的客户端注册信息，同步更新测试夹具，并保持只读授权范围。
 - 将发布目录中的附件上传到该版发布页。把脚本输出的 Markdown 粘贴到发布正文的下载区域，保留内核源码的固定链接和 SHA-256。

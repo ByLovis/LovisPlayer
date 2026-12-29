@@ -526,7 +526,9 @@ internal static partial class Program
         if (_captures == null) return;
         if (settle > 0) await Task.Delay(settle);
         shell.UpdateLayout();
-        var bitmap = new RenderTargetBitmap((int)shell.ActualWidth, (int)shell.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        int scale = name == "library" ? 2 : 1;
+        var bitmap = new RenderTargetBitmap((int)shell.ActualWidth * scale, (int)shell.ActualHeight * scale,
+            96 * scale, 96 * scale, PixelFormats.Pbgra32);
         // Test dialogs stay transparent to the desktop. Render only their own
         // background and content so the preview has the same contrast as WPF.
         if (shell is Desktop.Controls.Sheet { Content: FrameworkElement content } && OffscreenSheets.Hidden(shell))

@@ -25,7 +25,7 @@ internal static partial class Program
     {
         public int Calls;
         public string Target = "zh-CN";
-        public string Translation = "不过说实话，她的双胞胎那天的确很不乖。";
+        public string Translation = "信号是从山那边传来的。";
         public TaskCompletionSource? Block;
         public TaskCompletionSource<(string Dialogue, CancellationToken Token)>? SpeechRequest;
         public bool Fail;
@@ -107,8 +107,8 @@ internal static partial class Program
             File.Copy(first, next);
             var english = Path.Combine(root.FullName, "English.srt");
             var other = Path.Combine(root.FullName, "Français.vtt");
-            await File.WriteAllTextAsync(english, "1\n00:00:00,000 --> 00:00:15,950\nBut to be fair, the twins were a real handful that day.\n\n");
-            await File.WriteAllTextAsync(other, "WEBVTT\n\n00:00:00.000 --> 00:00:15.950\nUne journée difficile.\n\n");
+            await File.WriteAllTextAsync(english, "1\n00:00:00,000 --> 00:00:15,950\nThe signal is coming from beyond the ridge.\n\n");
+            await File.WriteAllTextAsync(other, "WEBVTT\n\n00:00:00.000 --> 00:00:15.950\nLe signal vient de l’autre côté de la crête.\n\n");
             var queue = new[] { new PlayItem("潮汐以外", first) { Subtitles = [english, other] }, PlayItem.Direct(next) with { Subtitles = [english] } };
             var player = new PlayerWindow(app, queue, 0)
             {
@@ -170,17 +170,24 @@ internal static partial class Program
                     }
                     await CheckFrame("video", "subtitles");
                     await CheckFrame("letterbox", "window");
+                    // Render libmpv's subtitle glyphs and the WPF drawer at the same pixel density.
+                    const int scale = 2;
+                    var dpi = VisualTreeHelper.GetDpi(player);
+                    player.Width = 1440 * scale / dpi.DpiScaleX;
+                    player.Height = 810 * scale / dpi.DpiScaleY;
+                    Control<Slider>("双语字幕位置").Value = 84;
+                    Control<Slider>("字幕缩放").Value = .85;
+                    await Task.Delay(500);
+                    var window = Path.Combine(captures, "translation-full.png");
+                    await engine.CommandAsync("screenshot-to-file", window, "window");
+                    await Task.Run(() => CheckBilingualFrame(window));
                     player.Width = 1440;
                     player.Height = 810;
-                    Control<Slider>("双语字幕位置").Value = 84;
-                    Control<Slider>("字幕缩放").Value = .7;
                     await Task.Delay(500);
-                    var window = Path.Combine(root.FullName, "window.png");
-                    await engine.CommandAsync("screenshot-to-file", window, "window");
                     using (var stream = File.OpenRead(window))
                     {
                         var bitmap = BitmapFrame.Create(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
-                        VideoGlassTests.SavePreview(bitmap, ui, captures, "translation-drawer");
+                        VideoGlassTests.SavePreview(bitmap, ui, captures, "translation-drawer", scale);
                     }
                     player.Width = 900;
                     player.Height = 880;
@@ -199,7 +206,7 @@ internal static partial class Program
                     throw new TestFailure("Bilingual placement, scale or delay diverged.");
                 var cache = Directory.GetFiles(Path.Combine(root.FullName, "translations")).Single();
                 var firstResult = File.ReadAllBytes(cache);
-                if (Encoding.UTF8.GetString(firstResult).Contains("twins")) throw new TestFailure("Unprotected subtitle cache.");
+                if (Encoding.UTF8.GetString(firstResult).Contains("ridge")) throw new TestFailure("Unprotected subtitle cache.");
                 fixture.Fail = true;
                 Fire(Control<Button>("刷新翻译"));
                 await Ready("401");
@@ -207,7 +214,7 @@ internal static partial class Program
                 if (!Active() || ReadStatus().Contains("fixture-key") || !File.ReadAllBytes(cache).SequenceEqual(firstResult))
                     throw new TestFailure("Failed refresh damaged last result or exposed a key.");
                 fixture.Fail = false;
-                fixture.Translation = "说真的，那天带这对双胞胎太难了。";
+                fixture.Translation = "信号来自山脊的另一边。";
                 Fire(Control<Button>("刷新翻译"));
                 await Ready("译文已刷新");
                 await CheckExternalPairAsync(engine, source);
@@ -269,7 +276,7 @@ internal static partial class Program
                 Enable(true);
                 await Ready("本地译文损坏");
                 if (fixture.Calls != 7 || Active()) throw new TestFailure("Corrupt cache silently re-sent dialogue.");
-                fixture.Translation = "那天照看双胞胎真费劲。";
+                fixture.Translation = "信号来自山的另一侧。";
                 Fire(Control<Button>("刷新翻译"));
                 await Ready("译文已刷新");
                 if (fixture.Calls != 8 || !Active()) throw new TestFailure("Manual cache repair failed.");

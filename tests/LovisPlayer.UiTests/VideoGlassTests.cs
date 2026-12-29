@@ -321,9 +321,10 @@ internal static class VideoGlassTests
         return changed;
     }
 
-    internal static void SavePreview(BitmapSource picture, PlayerOverlay ui, string folder, string name)
+    internal static void SavePreview(BitmapSource picture, PlayerOverlay ui, string folder, string name, int scale = 1)
     {
-        var bitmap = new RenderTargetBitmap((int)ui.ActualWidth, (int)ui.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap((int)ui.ActualWidth * scale, (int)ui.ActualHeight * scale,
+            96 * scale, 96 * scale, PixelFormats.Pbgra32);
         var layer = new DrawingVisual();
         using (var dc = layer.RenderOpen()) dc.DrawImage(picture, new Rect(0, 0, ui.ActualWidth, ui.ActualHeight));
         bitmap.Render(layer);
