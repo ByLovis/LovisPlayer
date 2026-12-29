@@ -197,8 +197,6 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             if (history?.Interrupted == true && history.Resume > 0 && Media.Resume == 0 && Media.UserData?.Played != true)
                 ResumeAt = history.Resume;
             if (recent.HasValue && app.Settings.ReportProgress) ResumeAt = recent.Value;
-            // A one-second FnTV episode bookmark denotes playback from the beginning.
-            if (server.IsFnTv && Media.IsEpisode && ResumeAt == 1) ResumeAt = 0;
             Ticket = await _client.PrepareAsync(Media, Item.Version, app.Settings.VersionPreference, ct, Item.Streams,
                 app.Settings.VersionFor(server, Media));
             ct.ThrowIfCancellationRequested();
@@ -502,6 +500,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             ItemId = Item.Path,
             EmbyType = Media?.Type,
             SeriesId = Media?.IsEpisode == true ? Media.SeriesId : null,
+            SeasonId = Item.Source?.IsFnTv == true ? Media?.SeasonId : null,
             Title = Item.Title,
             PosterType = art?.Type ?? "Primary",
             PosterItem = art?.ItemId,

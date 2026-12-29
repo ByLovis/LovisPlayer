@@ -9,7 +9,10 @@ public partial class MainWindow
     {
         var owner = Page;
         var seasonsTask = SoftPageAsync(client.SeasonsAsync(series, ct));
-        bool serverResume = client.Server.IsFnTv && Options.ReportProgress;
+        bool fnSeries = client.Server.IsFnTv && item.IsSeries;
+        bool serverResume = fnSeries && Options.ReportProgress;
+        var localProgress = fnSeries && !Options.ReportProgress
+            ? Options.History.Where(h => h.SourceId == client.Server.Key && h.Resume > 0).ToArray() : null;
         var nextTask = SoftPageAsync(serverResume ? client.ResumeAsync(ct) : client.NextUpAsync(series, ct));
         var selected = requestedSeason ?? item.SeasonId;
         var known = !string.IsNullOrEmpty(selected) ? client.EpisodesAsync(series, selected, ct) : null;
@@ -25,7 +28,9 @@ public partial class MainWindow
         {
             selected = item.IsEpisode && item.ParentIndexNumber.HasValue
                 ? seasons.FirstOrDefault(s => s.IndexNumber == item.ParentIndexNumber)?.Id : null;
-            if (selected == null && next?.SeasonId is { Length: > 0 } upcoming &&
+            // Local history is newest first. Resolve the season before loading its episodes.
+            var resumeSeason = localProgress?.FirstOrDefault(h => h.SeriesId == series)?.SeasonId ?? next?.SeasonId;
+            if (selected == null && resumeSeason is { Length: > 0 } upcoming &&
                 (seasons.Count == 0 || seasons.Any(s => s.Id == upcoming))) selected = upcoming;
             selected ??= seasons.FirstOrDefault(s => s.IndexNumber > 0 && s.UserData?.Played != true)?.Id ??
                 seasons.FirstOrDefault(s => s.IndexNumber > 0)?.Id ?? seasons.FirstOrDefault()?.Id;
@@ -98,11 +103,10 @@ public partial class MainWindow
                 var upcoming = playback.SeasonEdited ? null : next?.Id;
                 MediaItem? recent = serverResume && next != null
                     ? episodes.FirstOrDefault(e => e.Id == next.Id) : null;
-                if (client.Server.IsFnTv && !Options.ReportProgress)
+                if (localProgress != null)
                 {
                     var byId = episodes.ToDictionary(e => e.Id);
-                    recent = Options.History.Where(h => h.SourceId == client.Server.Key && h.Resume > 0)
-                        .Select(h => byId.GetValueOrDefault(h.ItemId)).FirstOrDefault(e => e != null);
+                    recent = localProgress.Select(h => byId.GetValueOrDefault(h.ItemId)).FirstOrDefault(e => e != null);
                 }
                 MediaItem? start = item.IsEpisode ? item : pinned ?? recent ?? episodes.FirstOrDefault(e => playback.Resume(e) > 0) ??
                     episodes.FirstOrDefault(e => e.Id == upcoming && !playback.Played(e)) ??

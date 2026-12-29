@@ -186,6 +186,8 @@ public sealed class HistoryEntry
     public string ItemId { get; init; } = "";
     public string? EmbyType { get; init; }
     public string? SeriesId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeasonId { get; init; }
     public string Title { get; init; } = "";
     public string? PosterTag { get; init; }
     public string PosterType { get; init; } = "Primary";

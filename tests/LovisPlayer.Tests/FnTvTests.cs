@@ -127,7 +127,9 @@ internal static class FnTvTests
         await client.ReportAsync(ticket, rewind, "TimeUpdate");
         Check(handler.Position == 89);
         await client.ReportAsync(ticket, rewind, "Stop");
-        Check(handler.Position == 1);
+        Check(handler.Position == 0);
+        await client.ReportAsync(ticket, state with { Position = 1 }, "Stop");
+        Check(handler.Position == 1 && (await client.ItemAsync("ep")).Resume == 1);
         var movie = await client.PrepareAsync(new MediaItem { Id = "ep", Type = "Movie" });
         await client.ReportAsync(movie, rewind, "Stop");
         Check(handler.Position == 0);
