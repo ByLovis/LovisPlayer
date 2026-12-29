@@ -238,8 +238,18 @@ internal static class AccountFlowTests
                 await ReadyAsync(shell);
                 await UntilAsync(() => shell.Page.PlaybackSelection.TargetId == "latest",
                     "The server's current episode should take priority over an older episode with progress.");
-                Check(!server.Invalid, "Unexpected FnTV request while selecting an episode.");
+                Check(!server.Invalid && !server.FnScanStarted.Task.IsCompleted,
+                    "Brief opens, rewinds and local-only playback must not request a duration scan.");
+                var last = new MediaSession(services, new PlayItem("Episode", "latest", services.Settings.ActiveSource!));
+                await last.PrepareAsync(default);
+                last.Tick(paused, 1);
+                var closing = last.DisposeAsync().AsTask();
+                await server.FnScanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await closing.WaitAsync(TimeSpan.FromSeconds(2));
+                Check(server.FnPosition == 51 && !server.FnScanEnded.Task.IsCompleted,
+                    "Session shutdown waited for the metadata scan or lost the final progress.");
             });
+            await server.FnScanEnded.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
@@ -248,6 +258,7 @@ internal static class AccountFlowTests
         Console.WriteLine("PASS  Offline Emby forms, correction, cancellation, token persistence, switching and removal.");
         Console.WriteLine("PASS  FnTV LAN login, saved HTTP port, brief open and confirmed rewind.");
         Console.WriteLine("PASS  FnTV real one-second position, cross-season local resume and server selection.");
+        Console.WriteLine("PASS  FnTV stop saves the final position without waiting for a stalled duration scan.");
     }
 
     private static async Task WithWindowAsync(string folder, Server server, Func<MainWindow, PlayerServices, Task> test)
@@ -410,6 +421,8 @@ internal static class AccountFlowTests
         internal volatile bool Invalid;
         internal int FnPosition = 51;
         internal bool ShowSeries;
+        internal readonly TaskCompletionSource FnScanStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource FnScanEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private async Task<HttpResponseMessage> FnTvAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -418,6 +431,12 @@ internal static class AccountFlowTests
                 Check(request.Headers.GetValues("Authorization").Single() == First.Token, "Wrong FnTV token.");
             if (path == "/v/api/v1/play/record")
                 FnPosition = (await request.Content!.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("ts").GetInt32();
+            if (path == "/v/api/v1/stream")
+            {
+                FnScanStarted.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                finally { FnScanEnded.TrySetResult(); }
+            }
             var show = new { guid = "show", type = "TV", title = "本机跨季测试" };
             var first = new { guid = "first", type = "Episode", parent_guid = "s1", grand_guid = "show", season_number = 1, episode_number = 2 };
             var older = new { guid = "older", type = "Episode", parent_guid = "s2", season_number = 2, episode_number = 4, ts = 1 };
@@ -441,7 +460,7 @@ internal static class AccountFlowTests
                 "/v/api/v1/login" => new { token = First.Token },
                 "/v/api/v1/mediadb/list" or "/v/api/v1/item/list" or "/v/api/v1/play/list" => Array.Empty<object>(),
                 "/v/api/v1/item/movie" => new { guid = "movie", type = "Movie", title = "Movie" },
-                "/v/api/v1/play/info" => new { media_guid = "file", ts = FnPosition },
+                "/v/api/v1/play/info" => new { media_guid = "file", ts = FnPosition, item = new { duration = 0 } },
                 "/v/api/v1/play/record" => true,
                 _ => throw new InvalidOperationException("Unexpected FnTV request.")
             };

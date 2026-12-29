@@ -342,27 +342,32 @@ public sealed class FnTvClient
             !double.IsFinite(state.Duration) || state.Duration <= 0) return;
         // FnTV stores whole seconds. A startup sample must not erase an existing resume point.
         if (state.Position < 1 && !(kind == "Stop" && state.ConfirmedRewind && state.Position == 0)) return;
+        int seconds = (int)Math.Min(state.Position, state.Duration);
         var result = await CallAsync("play/record", ct, new
         {
             item_guid = ticket.ItemId, media_guid = ticket.Source.Id, video_guid = tracks.Video,
             audio_guid = tracks.Audio, subtitle_guid = tracks.Subtitle, resolution = "原画", bitrate = 0,
-            ts = (int)Math.Min(state.Position, state.Duration), duration = (int)state.Duration
+            ts = seconds, duration = (int)state.Duration
         }).ConfigureAwait(false);
         if (result.ValueKind == JsonValueKind.False) throw new ServiceException("飞牛影视未保存播放进度。");
-        // Direct range playback skips FnTV's metadata scan. Request it once after saving progress.
-        if (state.Position < 1 || !tracks.TryRequestDuration()) return;
-        using var scan = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        scan.CancelAfter(TimeSpan.FromSeconds(3));
+
+        // Range playback skips FnTV's metadata scan. Never hold up Stop or the next episode for it.
+        if (seconds > 0 && tracks.TryRequestDuration()) _ = RequestDurationAsync(ticket.Source.Id);
+    }
+
+    private async Task RequestDurationAsync(string mediaId)
+    {
+        using var scan = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try
         {
             await CallAsync("stream", scan.Token, new
             {
-                media_guid = ticket.Source.Id, level = 1, ip = Guid.NewGuid().ToString("N"),
-                nonce = Random.Shared.Next(100000, 1000000).ToString(),
+                media_guid = mediaId, level = 1, ip = Guid.NewGuid().ToString("N"), nonce = Nonce(),
                 header = new Dictionary<string, string[]> { ["User-Agent"] = ["LovisPlayer"] }
             }).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is ServiceException or HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (ex is ServiceException or HttpRequestException or OperationCanceledException
+            or IOException or ObjectDisposedException)
         {
             // A failed metadata scan does not invalidate the saved resume point.
         }

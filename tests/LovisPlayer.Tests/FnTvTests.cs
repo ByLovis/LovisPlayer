@@ -132,7 +132,9 @@ internal static class FnTvTests
         Check(handler.Position == 1 && (await client.ItemAsync("ep")).Resume == 1);
         var movie = await client.PrepareAsync(new MediaItem { Id = "ep", Type = "Movie" });
         await client.ReportAsync(movie, rewind, "Stop");
-        Check(handler.Position == 0);
+        Check(handler.Position == 0 && handler.Scans == 1);
+
+        await CheckDurationScanAsync(source, item, state);
 
         handler.Id = "changed";
         try
@@ -143,9 +145,49 @@ internal static class FnTvTests
         catch (ServiceException e) when (e.Status == HttpStatusCode.Unauthorized) { }
     }
 
+    private static async Task CheckDurationScanAsync(LibrarySource source, MediaItem item, ProgressState state)
+    {
+        using var handler = new Server();
+        using var http = new HttpClient(handler);
+        var client = new EmbyClient(http, source, "device");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Scan = ct =>
+        {
+            started.TrySetResult();
+            return release.Task.WaitAsync(ct);
+        };
+        var reporter = new ProgressReporter(client, await client.PrepareAsync(item), state);
+        bool failed = false;
+        reporter.Failed += () => failed = true;
+        try
+        {
+            reporter.Update("TimeUpdate", state);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(handler.Position == state.Position);
+            // Stop must save a confirmed rewind while the duration scan is still pending.
+            await reporter.StopAsync(state with { Position = 0, ConfirmedRewind = true })
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            Check(handler.Position == 0 && handler.Scans == 1 && !failed);
+        }
+        finally { release.TrySetResult(); }
+
+        handler.Scan = _ => throw new IOException("Metadata scan failed.");
+        var next = new ProgressReporter(client, await client.PrepareAsync(item), state);
+        next.Failed += () => failed = true;
+        await next.StopAsync(state with { Position = 30 });
+        Check(handler.Position == 30 && handler.Scans == 2 && !failed);
+
+        handler.Duration = 120;
+        await client.ReportAsync(await client.PrepareAsync(item), state, "Stop");
+        Check(handler.Position == state.Position && handler.Scans == 2);
+    }
+
     private sealed class Server(string origin = "http://192.168.1.2:8005") : HttpMessageHandler
     {
         public int Scans;
+        public int Duration;
+        public Func<CancellationToken, Task>? Scan;
         public int Position = 51;
         public string Id = "nas";
         public bool InvalidRecordResponse;
@@ -189,6 +231,11 @@ internal static class FnTvTests
                 }
                 Position = body.GetProperty("ts").GetInt32();
             }
+            if (path == "stream")
+            {
+                Interlocked.Increment(ref Scans);
+                if (Scan != null) await Scan(ct);
+            }
             object data = path switch
             {
                 "server/info" => new { guid = Id },
@@ -198,9 +245,9 @@ internal static class FnTvTests
                 "season/list/show" => new[] { new { guid = "season", type = "Season" } },
                 "episode/list/season" or "play/list" => new[] { ep },
                 "item/ep" => ep,
-                "play/info" => new { media_guid = "file", ts = Position, item = new { duration = 0 } },
+                "play/info" => new { media_guid = "file", ts = Position, item = new { duration = Duration } },
                 "play/record" => true,
-                "stream" => ++Scans,
+                "stream" => true,
                 _ => throw new InvalidOperationException(path)
             };
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { code = 0, data }) };
