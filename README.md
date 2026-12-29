@@ -5,7 +5,7 @@
 
 <div align="center">
 
-Windows x64 上的 Emby 客户端与本地播放器
+适用于 Windows x64 的媒体播放器，支持本地文件、网络直链、网盘、Emby 和飞牛影视
 
 [v0.5.12](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.12) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/LovisPlayer-0.5.12-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/LovisPlayer-0.5.12-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/SHA256SUMS.txt)
 
@@ -25,7 +25,7 @@ Windows x64 上的 Emby 客户端与本地播放器
 | Emby | 在首页点「连接 Emby」。可同步进度、按季选集、跳过片头片尾、预载下一集。 |
 | 飞牛影视 | 在「媒体源」添加[局域网内的飞牛影视](docs/Guide.md#局域网连接飞牛影视实验性)，支持原文件播放、分季选集和进度同步。实验性功能。 |
 | 网盘 | 在「媒体源」连接 [PikPak](docs/Sources.md#pikpak)（只读）、WebDAV、OpenList / AList 或 Windows 共享。 |
-| 直链 | 按 `Ctrl + U` 或 `Ctrl + L`，粘贴视频或直播地址。默认不记入历史。 |
+| 网络直链 | 按 `Ctrl + U` 或 `Ctrl + L`，粘贴视频、直播或网盘文件的直链。默认不记入历史。 |
 
 ## 字幕与翻译
 
