@@ -5,7 +5,11 @@ using System.Text.Json;
 
 namespace LovisPlayer.Core;
 
-internal sealed record FnTvTracks(string Video, string Audio, string Subtitle);
+internal sealed record FnTvTracks(string Video, string Audio, string Subtitle, bool MissingDuration)
+{
+    private int _requested;
+    internal bool TryRequestDuration() => MissingDuration && Interlocked.Exchange(ref _requested, 1) == 0;
+}
 
 public sealed class FnTvClient
 {
@@ -327,7 +331,8 @@ public sealed class FnTvClient
         });
         return new(item.Id, new() { Id = media }, Guid.NewGuid().ToString("N"), stream, [], false)
         {
-            FnTracks = new(Text(info, "video_guid") ?? "", Text(info, "audio_guid") ?? "", Text(info, "subtitle_guid") ?? "")
+            FnTracks = new(Text(info, "video_guid") ?? "", Text(info, "audio_guid") ?? "", Text(info, "subtitle_guid") ?? "",
+                info.TryGetProperty("item", out var row) && Number(row, "duration") == 0)
         };
     }
 
@@ -344,5 +349,22 @@ public sealed class FnTvClient
             ts = (int)Math.Min(state.Position, state.Duration), duration = (int)state.Duration
         }).ConfigureAwait(false);
         if (result.ValueKind == JsonValueKind.False) throw new ServiceException("飞牛影视未保存播放进度。");
+        // Direct range playback skips FnTV's metadata scan. Request it once after saving progress.
+        if (state.Position < 1 || !tracks.TryRequestDuration()) return;
+        using var scan = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        scan.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            await CallAsync("stream", scan.Token, new
+            {
+                media_guid = ticket.Source.Id, level = 1, ip = Guid.NewGuid().ToString("N"),
+                nonce = Random.Shared.Next(100000, 1000000).ToString(),
+                header = new Dictionary<string, string[]> { ["User-Agent"] = ["LovisPlayer"] }
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ServiceException or HttpRequestException or OperationCanceledException)
+        {
+            // A failed metadata scan does not invalidate the saved resume point.
+        }
     }
 }

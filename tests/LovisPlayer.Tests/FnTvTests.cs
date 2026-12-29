@@ -108,7 +108,7 @@ internal static class FnTvTests
         }
         await client.ReportAsync(ticket, new(0, 120, false, false, 70, 1), "Start");
         await client.ReportAsync(ticket, new(0, 120, false, false, 70, 1), "Stop");
-        Check(handler.Position == 51);
+        Check(handler.Position == 51 && handler.Scans == 0);
         await client.ReportAsync(ticket, new(67.5, 120, true, false, 70, 1), "Stop");
         Check((await client.ResumeAsync()).Items.Single().Resume == 67);
 
@@ -125,7 +125,7 @@ internal static class FnTvTests
 
         var rewind = state with { Position = 0, ConfirmedRewind = true };
         await client.ReportAsync(ticket, rewind, "TimeUpdate");
-        Check(handler.Position == 89);
+        Check(handler.Position == 89 && handler.Scans == 1);
         await client.ReportAsync(ticket, rewind, "Stop");
         Check(handler.Position == 0);
         await client.ReportAsync(ticket, state with { Position = 1 }, "Stop");
@@ -145,6 +145,7 @@ internal static class FnTvTests
 
     private sealed class Server(string origin = "http://192.168.1.2:8005") : HttpMessageHandler
     {
+        public int Scans;
         public int Position = 51;
         public string Id = "nas";
         public bool InvalidRecordResponse;
@@ -197,8 +198,9 @@ internal static class FnTvTests
                 "season/list/show" => new[] { new { guid = "season", type = "Season" } },
                 "episode/list/season" or "play/list" => new[] { ep },
                 "item/ep" => ep,
-                "play/info" => new { media_guid = "file", ts = Position },
+                "play/info" => new { media_guid = "file", ts = Position, item = new { duration = 0 } },
                 "play/record" => true,
+                "stream" => ++Scans,
                 _ => throw new InvalidOperationException(path)
             };
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { code = 0, data }) };
