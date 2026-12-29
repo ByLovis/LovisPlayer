@@ -24,6 +24,9 @@ public partial class MainWindow
         ObserveWatchList(static _ => true);
         var moviesQuery = new LibraryQuery(Types: "Movie", Limit: 18, Filter: Options.HideWatched ? "IsUnplayed" : null);
         var showsQuery = moviesQuery with { Types = "Series" };
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        bool hideWatched = Options.HideWatched;
+        var recommendations = LoadRecommendationsAsync(client, today, hideWatched, ct);
         Task<IReadOnlyList<MediaItem>> views = client.ViewsAsync(ct);
         var movies = SoftPageAsync(client.ItemsAsync(moviesQuery, ct));
         var shows = SoftPageAsync(client.ItemsAsync(showsQuery, ct));
@@ -34,12 +37,23 @@ public partial class MainWindow
         ct.ThrowIfCancellationRequested();
         _views = libraries;
         BuildNavigation();
-        await Task.WhenAll(movies, resume, shows);
+        await Task.WhenAll(movies, resume, shows, recommendations);
         ct.ThrowIfCancellationRequested();
         var film = (await movies).Items;
         var series = (await shows).Items;
         var current = (await resume).Items;
-        var picks = FeaturedPicks(film, series, current);
+        Page.FeaturedDay = today;
+        var sample = await recommendations;
+        // A partial final FnTV page can borrow from the shelves already loaded.
+        var candidates = client.Server.IsFnTv && sample.Items.Count > 0
+            ? sample.Items.Concat(film).Concat(series) : sample.Items;
+        var picks = DailyPicks(candidates, client.Server.Recommendations, today, hideWatched);
+        if (picks.Length == 0) picks = FeaturedPicks(film, series, current);
+        else if (client.Server.Recommendations?.Matches(today, hideWatched) != true)
+        {
+            client.Server.Recommendations = new(today, hideWatched, picks.Select(i => i.Id).ToArray(), sample.TotalRecordCount);
+            _app.Save();
+        }
         if (picks.Length > 0) Featured(client, picks, ct);
         else if (libraries.Count == 0) Empty("媒体库为空", "请检查该账号的媒体库访问权限。", "管理媒体源", () => Navigate(Route.Sources));
 
@@ -158,6 +172,29 @@ public partial class MainWindow
         local.Padding = new(20, 8, 20, 8);
         body.Children.Add(Row(connect, local).Space(top: 24));
         AddSpotlight(new HeroBox { Child = hero });
+    }
+
+    private static async Task<ItemPage> LoadRecommendationsAsync(EmbyClient client, DateOnly day, bool hideWatched, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(3));
+        try { return await SoftPageAsync(client.RecommendationsAsync(day, hideWatched, budget.Token)); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(); }
+        catch (System.Text.Json.JsonException) { return new(); }
+    }
+
+    internal static MediaItem[] DailyPicks(IEnumerable<MediaItem> items, DailyRecommendations? saved, DateOnly day, bool hideWatched)
+    {
+        var candidates = items.Where(i => i.Type is "Movie" or "Series" && !string.IsNullOrWhiteSpace(i.Id) &&
+            (!hideWatched || i.UserData?.Played != true) && EmbyClient.Artwork(i, ArtworkType.Backdrop, 1920) != null)
+            .DistinctBy(i => i.Id).ToArray();
+        // Ids queries need not preserve request order. Keep fresh user data and discard
+        // anything no longer visible to this account, even when a server ignores filters.
+        if (saved?.Matches(day, hideWatched) == true)
+            return saved.Ids.Join(candidates, id => id, i => i.Id, (_, i) => i).ToArray();
+        return candidates.OrderByDescending(i => i.BackdropImageTags?.Length > 0)
+            .ThenBy(i => saved?.Ids?.Contains(i.Id) == true)
+            .ThenByDescending(i => !string.IsNullOrWhiteSpace(i.Overview)).Take(6).ToArray();
     }
 
     internal static MediaItem[] FeaturedPicks(IEnumerable<MediaItem> film, IEnumerable<MediaItem> series,

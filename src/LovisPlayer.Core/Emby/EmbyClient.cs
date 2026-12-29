@@ -153,6 +153,19 @@ public sealed partial class EmbyClient
         return GetAsync<ItemPage>($"{_user}/Items?{parameters}", ct);
     }
 
+    public Task<ItemPage> RecommendationsAsync(DateOnly day, bool hideWatched, CancellationToken ct)
+    {
+        var saved = Server.Recommendations;
+        bool reuse = saved?.Matches(day, hideWatched) == true;
+        if (_fn != null) return _fn.RecommendationsAsync(day, reuse ? saved!.LibrarySize : 0, ct);
+        var parameters = Endpoints.Query(("IncludeItemTypes", "Movie,Series"), ("Recursive", "true"),
+            ("ImageTypes", "Backdrop"), ("Filters", hideWatched ? "IsUnplayed" : null),
+            ("Fields", ListFields), ("ImageTypeLimit", "1"), ("EnableTotalRecordCount", "false"),
+            ("Limit", reuse ? "6" : "18"), ("SortBy", reuse ? null : "Random"),
+            ("Ids", reuse ? string.Join(",", saved!.Ids) : null));
+        return GetAsync<ItemPage>($"{_user}/Items?{parameters}", ct);
+    }
+
     public Task<ItemPage> ResumeAsync(CancellationToken ct = default) =>
         _fn != null ? _fn.ResumeAsync(ct) : GetAsync<ItemPage>(
         $"{_user}/Items/Resume?Recursive=true&MediaTypes=Video&Limit=16&Fields={ListFields}&ImageTypeLimit=1", ct);

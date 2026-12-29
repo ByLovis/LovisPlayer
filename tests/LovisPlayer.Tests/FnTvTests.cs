@@ -46,6 +46,15 @@ internal static class FnTvTests
         await client.ItemsAsync(new(Parent: "lib", Types: "Movie,Series,Video,BoxSet", Start: 48));
         await client.ItemsAsync(new(Parent: "movies", Types: "Movie,BoxSet"));
         await client.ItemsAsync(new(Parent: "series", Types: "Series"));
+        var day = DateOnly.FromDayNumber(5);
+        var sample = await client.RecommendationsAsync(day, false, default);
+        Check(sample.Items.Single().Id == "page-3" && handler.RecommendationPages.SequenceEqual([1, 3]));
+        client.Server.Recommendations = new(day, false, ["page-3"], sample.TotalRecordCount);
+        var reopened = new EmbyClient(http, Reload(client.Server), "device", true);
+        Check((await reopened.RecommendationsAsync(day, false, default)).Items.Single().Id == "page-3");
+        Check(handler.RecommendationPages.SequenceEqual([1, 3, 3]));
+        await reopened.RecommendationsAsync(day.AddDays(1), true, default);
+        Check(handler.RecommendationPages.SequenceEqual([1, 3, 3, 1]));
         Check((await client.ItemsAsync(new(Search: "absent"))).TotalRecordCount == 0);
         Check((await client.ItemsAsync(new(Search: "SHOW"))).TotalRecordCount == 1);
         Check((await client.ItemsAsync(new(Filter: "IsUnplayed"))).TotalRecordCount == 1);
@@ -191,6 +200,7 @@ internal static class FnTvTests
         public int Position = 51;
         public string Id = "nas";
         public bool InvalidRecordResponse;
+        public List<int> RecommendationPages { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -220,6 +230,14 @@ internal static class FnTvTests
                     _ => ["Movie", "TV", "Directory", "Video"]
                 };
                 Check(types.SequenceEqual(expected));
+            }
+            if (path == "item/list" && body.GetProperty("page_size").GetInt32() == 18)
+            {
+                Check(body.GetProperty("tags").GetProperty("type").EnumerateArray().Select(t => t.GetString()).SequenceEqual(["Movie", "TV"]));
+                int page = body.GetProperty("page").GetInt32();
+                RecommendationPages.Add(page);
+                var result = new { total = 51, list = new[] { new { guid = $"page-{page}", type = "Movie", poster = "daily.jpg" } } };
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { code = 0, data = result }) };
             }
             if (path == "play/record")
             {

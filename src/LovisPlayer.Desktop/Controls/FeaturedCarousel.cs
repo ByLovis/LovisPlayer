@@ -95,7 +95,13 @@ internal sealed class FeaturedCarousel : Grid
         _advance.Tick += (_, _) =>
         {
             _advance.Stop();
-            if (CanAdvance) _ = PrepareAsync(_selected + 1, 1, automatic: true);
+            if (!CanAdvance) return;
+            if (_page.NeedsNewRecommendations && _host.Page == _page)
+            {
+                _host.ScheduleProgressRefresh();
+                Schedule();
+            }
+            else _ = PrepareAsync(_selected + 1, 1, automatic: true);
         };
         Loaded += Attach;
         Unloaded += Detach;

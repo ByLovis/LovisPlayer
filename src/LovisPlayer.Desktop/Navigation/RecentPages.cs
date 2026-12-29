@@ -18,6 +18,8 @@ public partial class MainWindow
         public bool ProgressOutdated { get; set; }
         public Action<WatchEdit, bool>? EpisodeWatchChanged { get; set; }
         public string? FeaturedId { get; set; }
+        public DateOnly? FeaturedDay { get; set; }
+        public bool NeedsNewRecommendations => FeaturedDay is { } day && day != DateOnly.FromDateTime(DateTime.Today);
         public ImageSource? PreviousCover { get; set; }
         public DetailSelection PlaybackSelection { get; set; }
         public string? VersionId => PlaybackSelection.VersionId;
@@ -200,7 +202,7 @@ public partial class MainWindow
         for (int i = _recent.Count - 1; i >= 0; i--)
         {
             var entry = _recent[i];
-            if (!CanResume(entry.Key)) Retire(entry.Lifetime);
+            if (!CanResume(entry.Key) || entry.Content.NeedsNewRecommendations) Retire(entry.Lifetime);
             else if (entry.Key.Id != _history.CurrentId) continue;
             else if (refresh) Retire(entry.Lifetime);
             else target = entry;

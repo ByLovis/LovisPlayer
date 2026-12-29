@@ -139,7 +139,7 @@ public partial class MainWindow
                     Select("界面材质", "自动模式根据显卡能力调整玻璃折射。高对比度模式保持不透明。",
                         ["液态玻璃（自动）", "轻量透光", "不透明"], (int)Options.Appearance,
                         i => { Options.Appearance = (GlassAppearance)i; LiquidGlass.SetAppearance(this, Options.Appearance); }),
-                    Toggle("首页隐藏已看影片", "最新电影和剧集只显示未看完的内容。", Options.HideWatched, v => Options.HideWatched = v)),
+                    Toggle("首页隐藏已看影片", "首页推荐、最新电影和剧集只显示未看完的内容。", Options.HideWatched, v => Options.HideWatched = v)),
                 new SettingsGroup("记录与存储",
                     Toggle("保存本机历史", "最多保存最近 200 项。关闭后不再新增，已有记录可在播放历史中清除。",
                         Options.KeepHistory, v => Options.KeepHistory = v),

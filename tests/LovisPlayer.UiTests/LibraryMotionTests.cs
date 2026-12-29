@@ -47,7 +47,7 @@ internal static partial class Program
                 if (selectionOnly && _captures != null) await CaptureLibrarySelectionAsync(shell);
                 if (!selectionOnly)
                 {
-                    await VerifyCarouselAsync(shell, handler);
+                    await VerifyCarouselAsync(shell, handler, profile, root.FullName);
                     await VerifyStableDetailsAsync(shell, handler);
                 }
                 await VerifyLibrarySelectionAsync(shell);
@@ -285,9 +285,15 @@ internal static partial class Program
         if (!MainWindow.FeaturedPicks([complete, poster], [], [complete]).SequenceEqual([complete, poster]) ||
             !MainWindow.FeaturedPicks([complete], [], [complete]).SequenceEqual([complete]))
             throw new TestFailure("The carousel failed to use a spare poster or repeated the only real recommendation.");
+        var old = new MediaItem { Type = "Series", Id = "old", BackdropImageTags = ["old"] };
+        var seen = new MediaItem { Type = "Movie", Id = "seen", BackdropImageTags = ["seen"], UserData = new() { Played = true } };
+        var day = new DateOnly(2026, 12, 31);
+        if (!MainWindow.DailyPicks([seen, old, old], new(day, false, ["seen"]), day, true).SequenceEqual([old]) ||
+            !MainWindow.DailyPicks([old, seen], new(day, false, ["removed", "seen"]), day, false).SequenceEqual([seen]))
+            throw new TestFailure("Recommendations ignored changed filters, duplicates or inaccessible media.");
     }
 
-    private static async Task VerifyCarouselAsync(MainWindow shell, LibraryHandler handler)
+    private static async Task VerifyCarouselAsync(MainWindow shell, LibraryHandler handler, LibrarySource profile, string root)
     {
         VerifyFeaturedPicks();
         var page = shell.Page;
@@ -423,7 +429,40 @@ internal static partial class Program
         if (page.FeaturedId != "Movie-7" || !carousel.RotationPending)
             throw new TestFailure("Automatic rotation failed to continue after restoring the cached page.");
         carousel.SetForeground(false);
-        Console.WriteLine($"PASS  Carousel at {elapsed:F2}s, sparse metadata, pager, foreground, scroll, stale art, cache and resume.");
+
+        string[] Batch() => Descendants<Button>(Descendants<FeaturedCarousel>(shell.Page).Single())
+            .Where(b => b.IsVisible && AutomationProperties.GetName(b).StartsWith("推荐 ", StringComparison.Ordinal))
+            .Select(b => b.ToolTip as string ?? throw new TestFailure("Missing recommendation tooltip.")).ToArray();
+        var firstBatch = Batch();
+        await ClickAsync(shell, "下一个推荐");
+        await Until(() => page.FeaturedId == first);
+        if (!Batch().SequenceEqual(firstBatch)) throw new TestFailure("The carousel replaced today's recommendations.");
+        await ClickAsync(shell, "刷新");
+        var refreshed = Batch();
+        if (refreshed.Length != 6 || !refreshed.SequenceEqual(firstBatch) || handler.RandomQueries != 1 || handler.IdsQueries != 1)
+            throw new TestFailure("Explicit refresh did not restore the daily recommendations.");
+        var beforeClick = shell.Page.FeaturedId;
+        await ClickAsync(shell, $"推荐 2，{refreshed[1]}");
+        await Until(() => shell.Page.FeaturedId != beforeClick);
+        var beforePlayback = shell.Page;
+        var selected = beforePlayback.FeaturedId;
+        await shell.RefreshAfterPlaybackAsync();
+        await Idle(shell);
+        if (shell.Page == beforePlayback || shell.Page.FeaturedId != selected || !Batch().SequenceEqual(refreshed))
+            throw new TestFailure("Refreshing playback progress changed the recommendation or its batch.");
+        var saved = new SettingsStore(root).Value.ActiveSource?.Recommendations;
+        if (saved == null || !saved.Ids.SequenceEqual(new[] { "Movie-1", "Movie-2", "Movie-4", "Movie-5", "Movie-6", "Movie-7" }))
+            throw new TestFailure("Daily selection did not survive reloading the profile.");
+        profile.Recommendations = saved with { Day = saved.Day.AddDays(-1) };
+        await ClickAsync(shell, "刷新");
+        if (handler.RandomQueries != 2 || Batch().Intersect(firstBatch).Any() || profile.Recommendations?.Day != saved.Day)
+            throw new TestFailure("A new day did not replace yesterday's recommendations.");
+        handler.BrokenRecommendations = true;
+        await ClickAsync(shell, "刷新");
+        handler.BrokenRecommendations = false;
+        Require(shell, "最新电影");
+        if (Batch().Length != 6) throw new TestFailure("A broken recommendations response disabled the home page.");
+        Console.WriteLine($"PASS  Carousel at {elapsed:F2}s, daily selection, refresh, foreground, scroll, stale art, cache and resume.");
     }
 
     private static void CheckOverlayThumb(MainWindow shell)

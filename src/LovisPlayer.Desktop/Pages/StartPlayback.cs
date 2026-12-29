@@ -143,7 +143,7 @@ public partial class MainWindow
         }
     }
 
-    private void ScheduleProgressRefresh()
+    internal void ScheduleProgressRefresh()
     {
         // Let the restored visual tree render and restore its offsets first. A new
         // interaction or another navigation supersedes this optional background update.

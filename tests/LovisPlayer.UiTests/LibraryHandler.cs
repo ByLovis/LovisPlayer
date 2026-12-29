@@ -13,6 +13,8 @@ internal sealed class LibraryHandler : HttpMessageHandler
     public bool WithRecommendations { get; set; }
     public TimeSpan MovieResume { get; init; }
     public int GalleryCount { get; init; } = 12;
+    public int RandomQueries, IdsQueries;
+    public bool BrokenRecommendations;
     private readonly byte[] _art = LoadArt();
     private readonly ConcurrentDictionary<string, bool> _played = new();
     private static string EpisodeId(int season, int index) =>
@@ -198,6 +200,16 @@ internal sealed class LibraryHandler : HttpMessageHandler
             }
         };
         object Items(string type, int count) => new { Items = Enumerable.Range(1, count).Select(i => Item(i, type)).ToArray(), TotalRecordCount = count };
+        if (path == "/emby/Users/fixture/Items" && query.Contains("IncludeItemTypes=Movie,Series") && query.Contains("ImageTypes=Backdrop"))
+        {
+            if (BrokenRecommendations) return new(HttpStatusCode.OK) { Content = new StringContent("{") };
+            if (query.Contains("SortBy=Random")) Interlocked.Increment(ref RandomQueries);
+            else if (query.Contains("Ids=")) Interlocked.Increment(ref IdsQueries);
+            // Same-day lookups deliberately return a different order.
+            var candidates = Enumerable.Range(1, Math.Min(18, GalleryCount)).Where(i => i != 3).Select(i => Item(i, "Movie"));
+            if (query.Contains("Ids=")) candidates = candidates.Reverse();
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { Items = candidates }) };
+        }
         // Always honor the episode number, including tests with title art disabled.
         int DetailIndex(int max = 12) => int.TryParse(path.AsSpan(path.LastIndexOf('-') + 1), out int i)
             ? Math.Clamp(i, 1, max) : 1;

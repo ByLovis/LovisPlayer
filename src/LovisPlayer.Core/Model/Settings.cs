@@ -74,12 +74,19 @@ public sealed class PlayerSettings
     }
 }
 
+public sealed record DailyRecommendations(DateOnly Day, bool HideWatched, string[] Ids, int LibrarySize = 0)
+{
+    public bool Matches(DateOnly day, bool hideWatched) =>
+        Day == day && HideWatched == hideWatched && Ids is { Length: > 0 and <= 6 };
+}
+
 // The complete settings payload is protected by DPAPI. Passwords for Emby are never persisted.
 public sealed class LibrarySource
 {
     public const int MaxPlaybackThreads = 8;
 
     public bool IsFnTv { get; init; }
+    public DailyRecommendations? Recommendations { get; set; }
     public string Key { get; init; } = Guid.NewGuid().ToString("N");
     public SourceKind Kind { get; init; }
     public string Name { get; set; } = "";

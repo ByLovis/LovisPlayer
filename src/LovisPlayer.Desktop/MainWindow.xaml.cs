@@ -154,7 +154,7 @@ public partial class MainWindow : Window
     {
         // Return to the existing carousel only for the same
         // library. After a server switch its old controls belong to a different client.
-        if (Current.Kind != Section.Home ||
+        if (Current.Kind != Section.Home || Page.NeedsNewRecommendations ||
             Busy.Visibility != Visibility.Visible && !ReferenceEquals(_visiblePage?.Client, Emby))
             Navigate(Route.Home);
         else

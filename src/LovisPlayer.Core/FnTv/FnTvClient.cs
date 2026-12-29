@@ -294,6 +294,25 @@ public sealed class FnTvClient
         Items = items.Skip(query.Start).Take(query.Limit).ToList(), TotalRecordCount = items.Count
     };
 
+    internal async Task<ItemPage> RecommendationsAsync(DateOnly day, int librarySize, CancellationToken ct)
+    {
+        // v1 has no random sort. Use the combined movie/TV count and at most one
+        // further page. Do not route this through the full-library status scan.
+        var query = new LibraryQuery(Types: "Movie,Series", Limit: 18);
+        ItemPage? first = null;
+        if (librarySize <= 0)
+        {
+            first = await BrowseAsync(query, ct).ConfigureAwait(false);
+            librarySize = first.TotalRecordCount;
+        }
+        int pages = (Math.Max(1, librarySize) - 1) / query.Limit + 1;
+        int start = day.DayNumber % pages * query.Limit;
+        var page = start == 0 && first != null ? first : await BrowseAsync(query with { Start = start }, ct).ConfigureAwait(false);
+        var items = page.Items.ToArray();
+        new Random(day.DayNumber).Shuffle(items);
+        return new() { Items = [.. items], TotalRecordCount = librarySize };
+    }
+
     private Task<ItemPage> BrowseAsync(LibraryQuery query, CancellationToken ct)
     {
         int size = Math.Clamp(query.Limit, 1, 150);
@@ -310,6 +329,7 @@ public sealed class FnTvClient
         {
             "Movie" or "Movie,BoxSet" => ["Movie"],
             "Series" => ["TV"],
+            "Movie,Series" => ["Movie", "TV"],
             _ when !string.IsNullOrEmpty(query.Parent) && query.Recursive => ["Movie", "TV", "Directory", "Video"],
             _ => []
         };
