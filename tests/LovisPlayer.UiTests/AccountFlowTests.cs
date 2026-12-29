@@ -15,6 +15,7 @@ using LovisPlayer.Core;
 using LovisPlayer.Desktop;
 using LovisPlayer.Desktop.Controls;
 using LovisPlayer.Desktop.Services;
+using LovisPlayer.Playback;
 
 using static LovisPlayer.UiTests.OffscreenSheets;
 
@@ -44,6 +45,19 @@ internal static class AccountFlowTests
             string firstKey = "", secondKey = "";
             await WithWindowAsync(folder, server, async (shell, services) =>
             {
+                Click(Find(shell.MainNav, "媒体源"));
+                await ReadyAsync(shell);
+                await Program.CaptureAsync(shell, "sources");
+                await DialogAsync(shell, Find(shell.Page, "连接飞牛影视"), "连接飞牛影视", async form =>
+                {
+                    await Program.CaptureAsync(form, "fntv-login");
+                    Fill(form, First, Wrong);
+                    Click(Find(form, "登录"));
+                    await UntilAsync(() => Find(form, "登录").IsEnabled && Text(form, "请输入局域网 IPv4 地址"),
+                        "FnTV accepted a non-LAN address.");
+                    Check(server.Rejected == 0 && services.Settings.Sources.Count == 0, "Invalid FnTV login reached the server.");
+                    form.Close();
+                });
                 var probe = new Sheet(shell, "Preflight");
                 try
                 {
@@ -132,13 +146,119 @@ internal static class AccountFlowTests
                 Check(empty.Sources.Count == 0 && empty.ActiveSourceId == null && services.Emby == null &&
                     server.Logouts.Last() == Second.Id && server.Authentications == 5 && !server.Invalid,
                     "Final account removal or request isolation failed.");
+
+                await DialogAsync(shell, Find(shell.Page, "连接飞牛影视"), "连接飞牛影视", form =>
+                {
+                    Fill(form, First, First.Password);
+                    Children<TextBox>(form.Body).Single(f => AutomationProperties.GetName(f) == "服务器地址")
+                        .Text = "http://192.168.1.2:80";
+                    Click(Find(form, "登录"));
+                    return Task.CompletedTask;
+                });
+                Check(services.Emby?.Server.IsFnTv == true, "FnTV login did not select the account.");
             });
+            var paused = new PlaybackSnapshot { Loaded = true, Started = true, Paused = true, Seekable = true,
+                Duration = 120, Position = 51, RestartCount = 1 };
+            void Rewind(MediaSession session)
+            {
+                session.Tick(paused, 1);
+                session.TrackSeek(0, 1, manual: true);
+                session.Tick(paused with { Position = 0, RestartCount = 2 }, 2);
+            }
+
+            await WithWindowAsync(folder, server, async (shell, services) =>
+            {
+                var source = services.Settings.ActiveSource!;
+                Check(source.IsFnTv && source.Secret == First.Token && new Uri(source.Address).Port == 80,
+                    "FnTV session or port did not survive restart.");
+                var item = new PlayItem("Movie", "movie", source);
+                await using (var brief = new MediaSession(services, item))
+                {
+                    await brief.PrepareAsync(default);
+                    brief.Tick(paused with { Position = .3 }, 1);
+                }
+                await using (var playback = new MediaSession(services, item))
+                {
+                    await playback.PrepareAsync(default);
+                    Check(playback.ResumeAt == 51, "Brief open reset the FnTV resume point.");
+                    Rewind(playback);
+                }
+                await using var reopened = new MediaSession(services, item);
+                await reopened.PrepareAsync(default);
+                Check(reopened.ResumeAt == 0 && !server.Invalid, "FnTV did not synchronize a confirmed rewind.");
+                server.ShowSeries = true;
+                server.FnPosition = 1;
+                await using (var episode = new MediaSession(services, new PlayItem("Episode", "latest", source)))
+                {
+                    await episode.PrepareAsync(default);
+                    Check(episode.ResumeAt == 1, "A real one-second episode position was discarded.");
+                    Rewind(episode);
+                }
+                Check(server.FnPosition == 0, "A confirmed episode rewind must clear the server position.");
+                services.Settings.ReportProgress = false;
+                services.Save();
+                server.FnPosition = 42;
+                foreach (var id in new[] { "first", "latest" })
+                {
+                    await using var local = new MediaSession(services, new PlayItem("Episode", id, source));
+                    await local.PrepareAsync(default);
+                    local.Tick(paused, 1);
+                }
+                Check(server.FnPosition == 42, "Local episode progress was uploaded with sync off.");
+            });
+            await WithWindowAsync(folder, server, async (shell, services) =>
+            {
+                var client = services.Emby!;
+                Check((await client.ResumeAsync()).Items.Single().Id == "latest", "Wrong local resume card.");
+                Click(Find(shell.Page, "本机跨季测试"));
+                await ReadyAsync(shell);
+                await UntilAsync(() => shell.Page.PlaybackSelection.TargetId != null, "Series did not load.");
+                var selected = shell.Page.PlaybackSelection.TargetId;
+                Check(selected == "latest", $"Local shelf resumes S02E07 (latest), but series details selected {selected}.");
+                var season = Children<ComboBox>(shell.Page).Single(c => AutomationProperties.GetName(c) == "选择季");
+                season.SelectedIndex = 0;
+                await UntilAsync(() => shell.Page.PlaybackSelection.TargetId == "first", "Explicit season was ignored.");
+
+                var episode = new PlayItem("Episode", "latest", services.Settings.ActiveSource!);
+                await using (var rewind = new MediaSession(services, episode))
+                {
+                    await rewind.PrepareAsync(default);
+                    Check(rewind.ResumeAt == 51, "Local resume was replaced by server progress.");
+                    Rewind(rewind);
+                }
+                var previous = (await client.ResumeAsync()).Items.Single();
+                Check(previous.Id == "first" && previous.Resume == 51 && server.FnPosition == 42,
+                    "A local rewind must preserve the older episode and leave the server untouched.");
+                services.Settings.ReportProgress = true;
+                services.Save();
+            });
+            await WithWindowAsync(folder, server, async (shell, services) =>
+            {
+                Click(Find(shell.Page, "本机跨季测试"));
+                await ReadyAsync(shell);
+                await UntilAsync(() => shell.Page.PlaybackSelection.TargetId == "latest",
+                    "The server's current episode should take priority over an older episode with progress.");
+                Check(!server.Invalid && !server.FnScanStarted.Task.IsCompleted,
+                    "Brief opens, rewinds and local-only playback must not request a duration scan.");
+                var last = new MediaSession(services, new PlayItem("Episode", "latest", services.Settings.ActiveSource!));
+                await last.PrepareAsync(default);
+                last.Tick(paused, 1);
+                var closing = last.DisposeAsync().AsTask();
+                await server.FnScanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await closing.WaitAsync(TimeSpan.FromSeconds(2));
+                Check(server.FnPosition == 51 && !server.FnScanEnded.Task.IsCompleted,
+                    "Session shutdown waited for the metadata scan or lost the final progress.");
+            });
+            await server.FnScanEnded.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
             profile.Delete(recursive: true);
         }
         Console.WriteLine("PASS  Offline Emby forms, correction, cancellation, token persistence, switching and removal.");
+        Console.WriteLine("PASS  FnTV LAN login, saved HTTP port, brief open and confirmed rewind.");
+        Console.WriteLine("PASS  FnTV real one-second position, cross-season local resume and server selection.");
+        Console.WriteLine("PASS  FnTV stop saves the final position without waiting for a stalled duration scan.");
     }
 
     private static async Task WithWindowAsync(string folder, Server server, Func<MainWindow, PlayerServices, Task> test)
@@ -299,12 +419,61 @@ internal static class AccountFlowTests
         private readonly ConcurrentDictionary<string, string> _devices = new(), _tokens = new();
         internal int Authentications, Rejected;
         internal volatile bool Invalid;
+        internal int FnPosition = 51;
+        internal bool ShowSeries;
+        internal readonly TaskCompletionSource FnScanStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource FnScanEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private async Task<HttpResponseMessage> FnTvAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path is not ("/v/api/v1/server/info" or "/v/api/v1/login"))
+                Check(request.Headers.GetValues("Authorization").Single() == First.Token, "Wrong FnTV token.");
+            if (path == "/v/api/v1/play/record")
+                FnPosition = (await request.Content!.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("ts").GetInt32();
+            if (path == "/v/api/v1/stream")
+            {
+                FnScanStarted.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                finally { FnScanEnded.TrySetResult(); }
+            }
+            var show = new { guid = "show", type = "TV", title = "本机跨季测试" };
+            var first = new { guid = "first", type = "Episode", parent_guid = "s1", grand_guid = "show", season_number = 1, episode_number = 2 };
+            var older = new { guid = "older", type = "Episode", parent_guid = "s2", season_number = 2, episode_number = 4, ts = 1 };
+            var latest = new { guid = "latest", type = "Episode", parent_guid = "s2", grand_guid = "show",
+                season_number = 2, episode_number = 7, ts = FnPosition, title = "第七集" };
+            object data = path switch
+            {
+                "/v/api/v1/item/list" when ShowSeries => new[] { show },
+                "/v/api/v1/item/show" => show,
+                "/v/api/v1/season/list/show" => new[]
+                {
+                    new { guid = "s1", type = "Season", parent_guid = "show", title = "第一季", season_number = 1 },
+                    new { guid = "s2", type = "Season", parent_guid = "show", title = "第二季", season_number = 2 }
+                },
+                "/v/api/v1/episode/list/s1" => new[] { first },
+                "/v/api/v1/episode/list/s2" => new object[] { older, latest },
+                "/v/api/v1/play/list" when ShowSeries && FnPosition > 0 => new[] { latest },
+                "/v/api/v1/item/first" => first,
+                "/v/api/v1/item/latest" => latest,
+                "/v/api/v1/server/info" => new { guid = "nas" },
+                "/v/api/v1/login" => new { token = First.Token },
+                "/v/api/v1/mediadb/list" or "/v/api/v1/item/list" or "/v/api/v1/play/list" => Array.Empty<object>(),
+                "/v/api/v1/item/movie" => new { guid = "movie", type = "Movie", title = "Movie" },
+                "/v/api/v1/play/info" => new { media_guid = "file", ts = FnPosition, item = new { duration = 0 } },
+                "/v/api/v1/play/record" => true,
+                _ => throw new InvalidOperationException("Unexpected FnTV request.")
+            };
+            return Json(new { code = 0, data });
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             try
             {
                 var uri = request.RequestUri!;
+                if (uri.GetLeftPart(UriPartial.Authority) == "http://192.168.1.2")
+                    return await FnTvAsync(request, ct);
                 Check(uri.AbsoluteUri.StartsWith(Origin, StringComparison.Ordinal) &&
                     !uri.Query.Contains("OnlyInPw", StringComparison.Ordinal), "Unexpected authentication target.");
                 string route = uri.AbsolutePath["/site/emby/".Length..];

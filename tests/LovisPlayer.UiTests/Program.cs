@@ -48,7 +48,7 @@ internal static partial class Program
             });
         bool live = args is ["--live" or "--live-seek", _, ..];
         var background = new BackgroundWindows(wpf);
-        if (args is ["--capture" or "--layout", _] or ["--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--translation" or "--tracks" or "--library-selection" or "--video-glass" or "--pikpak", "--capture", _] or ["--live" or "--tracks", _, "--capture", _]
+        if (args is ["--capture" or "--layout", _] or ["--accounts" or "--transport" or "--auto-skip" or "--logos" or "--surfaces" or "--sidebar" or "--smooth" or "--telemetry" or "--subtitle-position" or "--translation" or "--tracks" or "--library-selection" or "--video-glass" or "--pikpak", "--capture", _] or ["--live" or "--tracks", _, "--capture", _]
             or ["--live-captions", _, _, _, "--capture", _])
         {
             _captures = Path.GetFullPath(args[^1]);
@@ -152,6 +152,7 @@ internal static partial class Program
                 else if (args is ["--motion"]) await LibraryMotionAsync();
                 else if (args is ["--library-selection"] or ["--library-selection", "--capture", _]) await LibraryMotionAsync(selectionOnly: true);
                 else if (args is ["--watch-races"]) await WatchRacesAsync();
+                else if (args is ["--accounts"] or ["--accounts", "--capture", _]) await AccountFlowTests.RunAsync();
                 else if (args is ["--artwork"]) await ArtworkTests.RunAsync();
                 else if (args is ["--controls"]) await PlayerControlsTests.RunAsync();
                 else if (args is ["--telemetry"] or ["--telemetry", "--capture", _]) await PlaybackTelemetryTests.RunAsync();

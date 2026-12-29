@@ -9,7 +9,11 @@ public partial class MainWindow
     {
         var owner = Page;
         var seasonsTask = SoftPageAsync(client.SeasonsAsync(series, ct));
-        var nextTask = SoftPageAsync(client.NextUpAsync(series, ct));
+        bool fnSeries = client.Server.IsFnTv && item.IsSeries;
+        bool serverResume = fnSeries && Options.ReportProgress;
+        var localProgress = fnSeries && !Options.ReportProgress
+            ? Options.History.Where(h => h.SourceId == client.Server.Key && h.Resume > 0).ToArray() : null;
+        var nextTask = SoftPageAsync(serverResume ? client.ResumeAsync(ct) : client.NextUpAsync(series, ct));
         var selected = requestedSeason ?? item.SeasonId;
         var known = !string.IsNullOrEmpty(selected) ? client.EpisodesAsync(series, selected, ct) : null;
         if (known != null) await Task.WhenAll(seasonsTask, nextTask, known);
@@ -18,12 +22,15 @@ public partial class MainWindow
 
         var seasons = (await seasonsTask).Items.Where(s => s is { Id.Length: > 0 } && (s.SeriesId == null || s.SeriesId == series))
             .DistinctBy(s => s.Id).ToList();
-        var next = (await nextTask).Items.FirstOrDefault(e => e?.SeriesId == series);
+        var next = (await nextTask).Items.FirstOrDefault(e => e?.SeriesId == series ||
+            (serverResume && e?.SeasonId != null && seasons.Any(s => s.Id == e.SeasonId)));
         if (known == null)
         {
             selected = item.IsEpisode && item.ParentIndexNumber.HasValue
                 ? seasons.FirstOrDefault(s => s.IndexNumber == item.ParentIndexNumber)?.Id : null;
-            if (selected == null && next?.SeasonId is { Length: > 0 } upcoming &&
+            // Local history is newest first. Resolve the season before loading its episodes.
+            var resumeSeason = localProgress?.FirstOrDefault(h => h.SeriesId == series)?.SeasonId ?? next?.SeasonId;
+            if (selected == null && resumeSeason is { Length: > 0 } upcoming &&
                 (seasons.Count == 0 || seasons.Any(s => s.Id == upcoming))) selected = upcoming;
             selected ??= seasons.FirstOrDefault(s => s.IndexNumber > 0 && s.UserData?.Played != true)?.Id ??
                 seasons.FirstOrDefault(s => s.IndexNumber > 0)?.Id ?? seasons.FirstOrDefault()?.Id;
@@ -69,7 +76,7 @@ public partial class MainWindow
                 .DistinctBy(e => e.Id).ToList();
             var playback = header.Playback;
             playback.RowSeasonId = seasonId;
-            marks.Visibility = currentSeason is { Type: "Season" } && currentSeason.Id != series &&
+            marks.Visibility = !client.Server.IsFnTv && currentSeason is { Type: "Season" } && currentSeason.Id != series &&
                 !string.IsNullOrWhiteSpace(currentSeason.Id) && episodes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             bool complete = page.TotalRecordCount <= episodes.Count && page.Items.Count == episodes.Count &&
                 (currentSeason?.ChildCount ?? 0) <= episodes.Count;
@@ -94,7 +101,14 @@ public partial class MainWindow
                 // edit. NextUp predates a season reset and can point midway in.
                 var pinned = waiting ? episodes.FirstOrDefault(e => e.Id == playback.TargetId) : null;
                 var upcoming = playback.SeasonEdited ? null : next?.Id;
-                MediaItem? start = item.IsEpisode ? item : pinned ?? episodes.FirstOrDefault(e => playback.Resume(e) > 0) ??
+                MediaItem? recent = serverResume && next != null
+                    ? episodes.FirstOrDefault(e => e.Id == next.Id) : null;
+                if (localProgress != null)
+                {
+                    var byId = episodes.ToDictionary(e => e.Id);
+                    recent = localProgress.Select(h => byId.GetValueOrDefault(h.ItemId)).FirstOrDefault(e => e != null);
+                }
+                MediaItem? start = item.IsEpisode ? item : pinned ?? recent ?? episodes.FirstOrDefault(e => playback.Resume(e) > 0) ??
                     episodes.FirstOrDefault(e => e.Id == upcoming && !playback.Played(e)) ??
                     episodes.FirstOrDefault(e => !playback.Played(e)) ?? episodes.FirstOrDefault();
                 header.SetTarget(start, episodes);

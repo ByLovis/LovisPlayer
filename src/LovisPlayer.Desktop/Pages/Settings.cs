@@ -143,8 +143,8 @@ public partial class MainWindow
                 new SettingsGroup("记录与存储",
                     Toggle("保存本机历史", "最多保存最近 200 项。关闭后不再新增，已有记录可在播放历史中清除。",
                         Options.KeepHistory, v => Options.KeepHistory = v),
-                    Toggle("同步 Emby 播放进度", "向正在使用的服务器发送播放、暂停、进度与停止事件。",
-                        Options.ReportProgress, v => Options.ReportProgress = v),
+                    Toggle("同步服务器播放进度", "关闭后，飞牛影视只使用本机历史续播，不上传进度。",
+                        Options.ReportProgress, v => { Options.ReportProgress = v; InvalidatePages(); }),
                     Setting("海报缓存", "磁盘缓存上限约 480 MiB。清理后再次浏览会重新获取图片。",
                         () => Btn("清理缓存", () => _ = GuardAsync(async () =>
                         {

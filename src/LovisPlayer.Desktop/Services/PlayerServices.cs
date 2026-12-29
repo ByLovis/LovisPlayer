@@ -30,6 +30,7 @@ internal sealed class PlayerServices : IDisposable
         CommentsHttp = commentsHttp ?? Endpoints.Client(TimeSpan.FromSeconds(45));
         _translationHttp = translationHttp ?? Endpoints.Client(TimeSpan.FromMinutes(2));
         Store = new(directory);
+        SnapshotProgress();
         Log = new(Store.DirectoryPath, Settings.DiagnosticLoggingEnabled);
         Log.Write(DiagnosticEvent.AppStarted);
         if (Store.LoadWarning != null) Log.Write(DiagnosticEvent.SettingsError);
@@ -56,8 +57,14 @@ internal sealed class PlayerServices : IDisposable
         return Task.CompletedTask;
     }
 
+    // Background metadata requests must never enumerate the mutable UI history.
+    private volatile HistoryEntry[]? _localProgress;
+    private void SnapshotProgress() =>
+        _localProgress = Settings.ReportProgress ? null : Settings.History.ToArray();
+
     public EmbyClient ClientFor(LibrarySource source) =>
-        _clients.GetValue(source, s => new(Http, s, Settings.DeviceId, verifySavedSession: true));
+        _clients.GetValue(source, s => new(Http, s, Settings.DeviceId, verifySavedSession: true,
+            localFnTvHistory: () => _localProgress));
 
     public void Select(LibrarySource? server)
     {
@@ -90,6 +97,7 @@ internal sealed class PlayerServices : IDisposable
 
     public void Save()
     {
+        SnapshotProgress();
         string? warning = null;
         try { Store.Save(); }
         catch (SettingsWriteException e) { warning = e.Message; }

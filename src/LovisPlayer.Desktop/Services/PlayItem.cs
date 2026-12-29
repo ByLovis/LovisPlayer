@@ -192,7 +192,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             var recent = app.PendingResume(_client, Item.Path);
             Media = await _client.ItemAsync(Item.Path, ct);
             Item = Item with { Media = Media, Title = Media.FullTitle };
-            ResumeAt = app.Settings.ReportProgress ? Media.Resume : history?.Resume ?? Media.Resume;
+            ResumeAt = app.Settings.ReportProgress ? Media.Resume :
+                history?.Resume ?? (server.IsFnTv ? 0 : Media.Resume);
             if (history?.Interrupted == true && history.Resume > 0 && Media.Resume == 0 && Media.UserData?.Played != true)
                 ResumeAt = history.Resume;
             if (recent.HasValue && app.Settings.ReportProgress) ResumeAt = recent.Value;
@@ -498,6 +499,8 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
             SourceId = Item.Source?.Key,
             ItemId = Item.Path,
             EmbyType = Media?.Type,
+            SeriesId = Media?.IsEpisode == true ? Media.SeriesId : null,
+            SeasonId = Item.Source?.IsFnTv == true ? Media?.SeasonId : null,
             Title = Item.Title,
             PosterType = art?.Type ?? "Primary",
             PosterItem = art?.ItemId,
@@ -514,7 +517,7 @@ internal sealed class MediaSession(PlayerServices app, PlayItem item) : IAsyncDi
         if (_lastState is not { } state) return;
         _lastState = null;
         if (finished && state.Duration > 0) state = state with { Position = state.Duration };
-        else if (_rewound && state.Position < 1) state = state with { Position = 0 };
+        else if (_rewound && state.Position < 1) state = state with { Position = 0, ConfirmedRewind = true };
         Save(state);
         if (_reporter != null)
         {

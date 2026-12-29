@@ -11,10 +11,14 @@ public sealed record ExternalAudio(WebMedia Media, string Label, string Language
 public sealed record PlaybackTicket(string ItemId, MediaSource Source, string SessionId, WebMedia Media,
     IReadOnlyList<ExternalSubtitle> Subtitles, bool Transcoding)
 {
+    internal FnTvTracks? FnTracks { get; init; }
     public ExternalAudio? Audio { get; init; }
 }
 public sealed record ProgressState(double Position, double Duration, bool Paused, bool Muted, double Volume, double Speed,
-    int? AudioIndex = null, int? SubtitleIndex = null, bool CanSeek = true);
+    int? AudioIndex = null, int? SubtitleIndex = null, bool CanSeek = true)
+{
+    public bool ConfirmedRewind { get; init; }
+}
 
 public sealed partial class EmbyClient
 {
@@ -24,6 +28,7 @@ public sealed partial class EmbyClient
     public async Task<PlaybackTicket> PrepareAsync(MediaItem item, string? version, MediaVersionPreference preference,
         CancellationToken ct, StreamSelection streams = default, MediaVersionChoice? remembered = null)
     {
+        if (_fn != null) return await _fn.PrepareAsync(item, ct).ConfigureAwait(false);
         // Only a user-selected ID is binding. The server may add, remove or deny
         // other versions between fetching item metadata and negotiating playback.
         string? requested = version;
@@ -155,7 +160,7 @@ public sealed partial class EmbyClient
     // Ask Emby to extract just this stream. Never download the whole video again for translation.
     public WebMedia SubtitleStream(PlaybackTicket ticket, int index)
     {
-        if (index < 0 || ticket.Transcoding || string.IsNullOrWhiteSpace(ticket.Source.Id))
+        if (_fn != null || index < 0 || ticket.Transcoding || string.IsNullOrWhiteSpace(ticket.Source.Id))
             throw new InvalidDataException("此版本无法单独提取字幕，请选择外挂文字字幕。");
         var track = ticket.Source.MediaStreams?.FirstOrDefault(t => t is { Type: "Subtitle" } && t.Index == index);
         if (track is { DeliveryMethod: "External", DeliveryUrl.Length: > 0 }) return PlaybackMedia(Resolve(track.DeliveryUrl));
@@ -200,6 +205,7 @@ public sealed partial class EmbyClient
 
     public Task ReportAsync(PlaybackTicket ticket, ProgressState state, string kind, CancellationToken ct = default)
     {
+        if (_fn != null) return _fn.ReportAsync(ticket, state, kind, ct);
         var action = kind switch { "Start" => "", "Stop" => "/Stopped", _ => "/Progress" };
         var position = double.IsFinite(state.Position) ? Math.Clamp(state.Position, 0, 1_000_000_000) : 0;
         return SendAsync(HttpMethod.Post, "Sessions/Playing" + action, new

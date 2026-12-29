@@ -79,6 +79,7 @@ public sealed class LibrarySource
 {
     public const int MaxPlaybackThreads = 8;
 
+    public bool IsFnTv { get; init; }
     public string Key { get; init; } = Guid.NewGuid().ToString("N");
     public SourceKind Kind { get; init; }
     public string Name { get; set; } = "";
@@ -93,7 +94,7 @@ public sealed class LibrarySource
     [JsonIgnore]
     public string TypeName => Kind switch
     {
-        SourceKind.Emby => "Emby",
+        SourceKind.Emby => IsFnTv ? "飞牛影视" : "Emby",
         SourceKind.Folder => Address.StartsWith(@"\\", StringComparison.Ordinal) ? "SMB" : "本地目录",
         SourceKind.WebDav => "WebDAV",
         SourceKind.OpenList => "OpenList / AList",
@@ -184,6 +185,9 @@ public sealed class HistoryEntry
     public string? SourceId { get; init; }
     public string ItemId { get; init; } = "";
     public string? EmbyType { get; init; }
+    public string? SeriesId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeasonId { get; init; }
     public string Title { get; init; } = "";
     public string? PosterTag { get; init; }
     public string PosterType { get; init; } = "Primary";

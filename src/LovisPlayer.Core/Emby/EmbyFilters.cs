@@ -12,6 +12,7 @@ public sealed partial class EmbyClient
     public async Task<LibraryFilters> FiltersAsync(LibraryQuery query, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        if (_fn != null) return new([], []);
         var key = (query.Parent, query.Types);
         lock (_filters)
         {
