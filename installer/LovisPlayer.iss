@@ -53,6 +53,8 @@ zhcn.VideoFile=视频文件
 en.VideoFile=Video file
 zhcn.KeepData=卸载会保留本机设置、登录信息和播放历史。免安装版也使用这些资料。
 en.KeepData=Uninstalling keeps your settings, sign-ins and history. The ZIP version shares this data.
+zhcn.UpdateWaitFailed=未能确认旧版 LovisPlayer 已退出。请关闭播放器后重试。
+en.UpdateWaitFailed=Setup could not confirm that LovisPlayer has exited. Close the player and try again.
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
@@ -78,9 +80,54 @@ Root: HKCU; Subkey: "Software\Classes\.{#VideoExts[Index]}\OpenWithProgids"; Val
 #for {Index = 0; Index < DimOf(VideoExts); Index++} RegisterExtension
 
 [Run]
-Filename: "{app}\{#Executable}"; Description: "{cm:LaunchProgram,LovisPlayer}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#Executable}"; Description: "{cm:LaunchProgram,LovisPlayer}"; Flags: nowait postinstall skipifsilent; Check: not IsPlayerUpdate
+Filename: "{app}\{#Executable}"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: IsPlayerUpdate
 
 [Code]
+const
+  SynchronizeAccess = $00100000;
+  ErrorInvalidParameter = 87;
+  WaitObject0 = 0;
+
+function OpenProcess(Access: DWORD; Inherit: BOOL; PID: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall setuponly';
+function WaitForSingleObject(Process: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall setuponly';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall setuponly';
+
+function IsPlayerUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:LOVISUPDATEPID|}') <> '';
+end;
+
+// The player owns its settings and playback shutdown. Only wait for its exit.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  PIDText: String;
+  PID: Integer;
+  Player: THandle;
+begin
+  Result := '';
+  if not IsPlayerUpdate then Exit;
+  Result := CustomMessage('UpdateWaitFailed');
+  PIDText := ExpandConstant('{param:LOVISUPDATEPID|}');
+  PID := StrToIntDef(PIDText, 0);
+  if (PID <= 0) or (IntToStr(PID) <> PIDText) then Exit;
+
+  Player := OpenProcess(SynchronizeAccess, False, PID);
+  if Player = 0 then begin
+    // A valid PID may already be gone by the time Setup starts.
+    if DLLGetLastError = ErrorInvalidParameter then Result := '';
+    Exit;
+  end;
+  try
+    if WaitForSingleObject(Player, 30000) = WaitObject0 then Result := '';
+  finally
+    CloseHandle(Player);
+  end;
+end;
+
 procedure InitializeWizard;
 begin
   WizardForm.SelectTasksLabel.Caption := CustomMessage('KeepData');

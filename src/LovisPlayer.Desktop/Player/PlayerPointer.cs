@@ -68,9 +68,10 @@ internal sealed partial class PlayerWindow
         };
         _ui.PreviewMouseMove += (_, e) =>
         {
-            Reveal();
+            var position = e.GetPosition(_ui);
+            MoveHudPointer(position);
             if (_pressed != PressArea.None && e.LeftButton == MouseButtonState.Pressed &&
-                BeginSurfaceDrag(e.GetPosition(_ui)) && Mouse.LeftButton == MouseButtonState.Pressed)
+                BeginSurfaceDrag(position) && Mouse.LeftButton == MouseButtonState.Pressed)
                 DragMove();
         };
         _ui.PreviewMouseLeftButtonUp += (_, e) =>

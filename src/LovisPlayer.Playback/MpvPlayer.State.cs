@@ -21,7 +21,7 @@ public sealed partial class MpvPlayer
     private enum Watched : ulong
     {
         Position = 1, Duration, Paused, Buffering, Seeking, Muted, Seekable, Volume, Speed, Cache, CachePercent,
-        Tracks, Chapters, Decoder, Output, DropCount, DecoderDropCount, Eof, Viewport, Aspect, Rotation
+        Tracks, Chapters, Decoder, Output, DropCount, DecoderDropCount, Eof, Viewport, Aspect, Rotation, PacketOffset
     }
 
     private void Subscribe()
@@ -30,6 +30,7 @@ public sealed partial class MpvPlayer
             Native.Check(Native.Observe(_handle, (ulong)tag, name, type));
 
         Watch(Watched.Position, "time-pos", Kind.Double);
+        Watch(Watched.PacketOffset, "stream-pos", Kind.Int64);
         Watch(Watched.Duration, "duration", Kind.Double);
         Watch(Watched.Paused, "pause", Kind.Flag);
         Watch(Watched.Buffering, "paused-for-cache", Kind.Flag);
@@ -83,6 +84,8 @@ public sealed partial class MpvPlayer
             Rotation = (int)Native.Number(_handle, "video-dec-params/rotate"),
             Duration = Math.Max(0, Native.Number(_handle, "duration")),
             Position = Math.Max(0, Native.Number(_handle, "time-pos")),
+            PacketOffset = Native.Read<long?>(_handle, "stream-pos", static node =>
+                node.Kind == Kind.Int64 && node.Int64 >= 0 ? node.Int64 : null),
             Seekable = Native.Flag(_handle, "seekable"),
             Paused = Native.Flag(_handle, "pause"),
             Buffering = Native.Flag(_handle, "paused-for-cache"),
@@ -149,6 +152,9 @@ public sealed partial class MpvPlayer
             case Watched.Position:
                 if (p.Kind == Kind.Double) _state = _state with { Position = Math.Max(p.Number, 0) };
                 break;
+            case Watched.PacketOffset:
+                _state = _state with { PacketOffset = p.Kind == Kind.Int64 && p.Integer >= 0 ? p.Integer : null };
+                break;
             case Watched.Duration:
                 _state = _state with { Duration = Math.Max(p.Number, 0) };
                 break;
@@ -157,7 +163,7 @@ public sealed partial class MpvPlayer
                 _notifyImmediately = true;
                 break;
             case Watched.Seeking:
-                _state = _state with { Seeking = p.Flag };
+                _state = _state with { Seeking = p.Flag, PacketOffset = p.Flag ? null : _state.PacketOffset };
                 _notifyImmediately = true;
                 break;
             case Watched.Seekable:

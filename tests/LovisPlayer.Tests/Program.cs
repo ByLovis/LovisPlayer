@@ -4,6 +4,9 @@ try
 {
     switch (args)
     {
+        case ["--update-download"]:
+            await UpdatePackageTests.CheckLiveAsync();
+            break;
         case ["--translation-live"]:
             await EngineTests.LiveTranslationAsync();
             break;
@@ -38,6 +41,7 @@ try
             await FnTvTests.RunAsync();
             Console.WriteLine("PASS  FnTV LAN login, library, playback and progress");
             await GitHubReleaseTests.RunAsync();
+            await UpdatePackageTests.RunAsync();
             Console.WriteLine("PASS  GitHub release headers, stable versions, HTTP status, bounded responses and cancellation.");
             await EngineTests.VerifyTranslationAsync();
             await EmbyTests.RunAsync();
@@ -53,7 +57,7 @@ try
             Console.WriteLine("All offline checks passed.");
             break;
         default:
-            Console.Error.WriteLine("Usage: LovisPlayer.Tests [--caption-audio | --translation | --translation-live | --danmu-live | --danmu-season-live | --live <https-origin> | --live-play <https-origin> | --live-preload <https-origin> | --playback-probe <directory> | --playback-endurance <directory>]");
+            Console.Error.WriteLine("Usage: LovisPlayer.Tests [--update-download | --caption-audio | --translation | --translation-live | --danmu-live | --danmu-season-live | --live <https-origin> | --live-play <https-origin> | --live-preload <https-origin> | --playback-probe <directory> | --playback-endurance <directory>]");
             return 2;
     }
     return 0;

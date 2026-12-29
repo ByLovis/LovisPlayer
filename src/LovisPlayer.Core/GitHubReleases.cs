@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace LovisPlayer.Core;
 
 public enum ReleaseStatus { Current, Available, NotPublished, RateLimited, Unavailable, Invalid }
-public sealed record ReleaseCheck(ReleaseStatus Status, Version? Latest = null);
+public sealed record ReleaseCheck(ReleaseStatus Status, Version? Latest = null, UpdatePackage? Package = null);
 
 public static class GitHubReleases
 {
@@ -14,10 +14,22 @@ public static class GitHubReleases
     private const string Endpoint = "https://api.github.com/repos/ByLovis/LovisPlayer/releases/latest";
     private const int MaxBytes = 512 * 1024;
 
+    public static bool IsLocalBuild { get; } =
+#if LOVIS_LOCAL
+        true;
+#else
+        false;
+#endif
+
+    // A local preview should still offer the matching public build once it ships.
+    public static bool IsUpgrade(Version latest, Version installed) =>
+        latest > installed || IsLocalBuild && latest == installed && installed.ToString() == Endpoints.ClientVersion;
+
     private sealed record Release(
         [property: JsonPropertyName("tag_name")] string? Tag,
         [property: JsonPropertyName("draft")] bool? Draft,
-        [property: JsonPropertyName("prerelease")] bool? Prerelease);
+        [property: JsonPropertyName("prerelease")] bool? Prerelease,
+        [property: JsonPropertyName("assets")] ReleaseAsset?[]? Assets);
 
     public static async Task<ReleaseCheck> CheckAsync(HttpClient http, Version current, CancellationToken ct)
     {
@@ -49,7 +61,8 @@ public static class GitHubReleases
             if (tag.StartsWith('v')) tag = tag[1..];
             if (!Version.TryParse(tag, out var latest) || latest.Build < 0 || latest.Revision >= 0 || latest.ToString() != tag)
                 return new(ReleaseStatus.Invalid);
-            return new(latest > installed ? ReleaseStatus.Available : ReleaseStatus.Current, latest);
+            if (!IsUpgrade(latest, installed)) return new(ReleaseStatus.Current, latest);
+            return new(ReleaseStatus.Available, latest, UpdatePackage.FromRelease(latest, release.Tag, release.Assets));
         }
         catch (JsonException) { return new(ReleaseStatus.Invalid); }
         catch (HttpRequestException e) when (e.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)

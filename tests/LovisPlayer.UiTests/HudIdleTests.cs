@@ -26,6 +26,23 @@ internal static class HudIdleTests
         timer.Restart(70);
         timer.SetInactive(false, 72);
         Require(timer.ShouldHide(73, false), "Internal focus transfer reset the deadline");
+        timer.Restart(80);
+        timer.Anchor(new Point(100, 100));
+        for (int i = 0; i < 200; i++)
+            Require(!timer.Moved(new Point(100 + i % 7 - 3, 100 + i % 5 - 2)), "Pointer jitter accumulated");
+        Require(!timer.Moved(new Point(108, 100)) && !timer.Moved(new Point(111, 100)) &&
+            timer.Moved(new Point(112, 100)), "Slow pointer movement never crossed the wake threshold");
+        Require(!timer.Moved(new Point(112, 100)) && timer.Moved(new Point(121, 109)),
+            "Stationary or diagonal movement misclassified");
+        Require(timer.ShouldHide(83, false, controlFocused: true), "Restored focus held the toolbar open");
+        timer.KeyboardNavigation = true;
+        Require(!timer.ShouldHide(84, false, controlFocused: true), "Tab navigation lost the toolbar");
+        timer.SetInactive(true, 85);
+        Require(timer.ShouldHide(87, false, controlFocused: true), "Inactive window retained a stale keyboard hold");
+        timer.SetInactive(false, 90);
+        timer.KeyboardNavigation = true;
+        Require(!timer.Moved(new Point(122, 109)) && timer.KeyboardNavigation &&
+            timer.Moved(new Point(134, 109)) && !timer.KeyboardNavigation, "Pointer takeover of keyboard navigation");
 
         var profile = Directory.CreateTempSubdirectory("LovisPlayer-hud-idle-");
         try
@@ -78,7 +95,13 @@ internal static class HudIdleTests
 
                 await Until(() => player.State.Position > .2 && ui.Timeline.IsEnabled, "start");
                 await ExpectHide(player.Reveal, 3, "Still pointer");
-                player.Reveal();
+                Pointer(Mouse.MouseLeaveEvent);
+                player.MoveHudPointer(new(220, 230));
+                player.MoveHudPointer(new(222, 231));
+                Require(!ui.Bottom.IsVisible, "Entering the player or a slight move woke the HUD");
+                player.MoveHudPointer(new(232, 230));
+                Require(ui.Bottom.IsVisible && ui.TopBar.IsVisible, "Deliberate movement did not wake the HUD");
+                Pointer(Mouse.MouseEnterEvent);
                 await Task.Delay(360);
                 await ExpectHide(() => Pointer(Mouse.MouseLeaveEvent), 2, "Pointer left");
                 Pointer(Mouse.MouseEnterEvent);
@@ -88,6 +111,11 @@ internal static class HudIdleTests
                 await Task.Delay(3230);
                 Require(ui.Drawer.IsVisible && ui.Bottom.IsVisible, "Open settings lost controls");
                 await ExpectHide(() => Click(ui.CloseDrawer), 3, "After closing settings while paused");
+                // Emulate a missed MouseUp without touching the system pointer.
+                var blank = new Point(ui.ActualWidth / 2, 8);
+                await ExpectHide(() => Require(player.BeginSurfacePress(blank, 1), "Toolbar margin press"),
+                    3, "Stale surface press");
+                player.EndSurfacePress(blank);
                 player.Reveal();
                 ui.Volume.BeginGesture(12);
                 await Task.Delay(3270);

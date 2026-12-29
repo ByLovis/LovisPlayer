@@ -161,7 +161,7 @@ public partial class MainWindow
                 new SettingsGroup("应用信息",
                     new SettingItem("LovisPlayer 版本 Windows x64 libmpv FFmpeg libplacebo D3D11 第三方 许可 版权 GPL 源代码", AboutSettings)),
                 new SettingsGroup("软件更新",
-                    new SettingItem("检查更新 版本 发布页 GitHub Releases ByLovis LovisPlayer", UpdateSettings),
+                    new SettingItem("检查更新 下载更新 安装新版 重启并更新 版本 发布页 GitHub Releases ByLovis LovisPlayer", UpdateSettings),
                     Toggle("启动时检查更新", "启动后向 GitHub 查询正式版，每 24 小时最多自动检查一次。仅提示，不自动下载。",
                         Options.AutoCheckUpdates, SetAutoCheckUpdates)),
                 new SettingsGroup("诊断日志",
@@ -218,7 +218,7 @@ public partial class MainWindow
     private FrameworkElement AboutSettings()
     {
         var logo = new Image { Source = (ImageSource)FindResource("BrandLarge"), Width = 52, Height = 52 };
-        var identity = Column(Txt("LovisPlayer", 25, "Text", true), Txt($"{Endpoints.ClientVersion}  ·  Windows x64", 13, "Muted"));
+        var identity = Column(Txt("LovisPlayer", 25, "Text", true), Txt($"{VersionLabel}  ·  Windows x64", 13, "Muted"));
         var project = Btn("查看源代码", () => OpenGitHub(latestRelease: false), "SoftAction");
         return Column(Sides(Row(logo.Space(right: 16), identity), project).Space(bottom: 20),
             Txt("Windows 影音播放器。基于 WPF、libmpv、FFmpeg 和 libplacebo 构建，支持 D3D11 渲染与硬件解码。", 14, "Body", wrap: true),

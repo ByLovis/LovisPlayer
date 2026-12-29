@@ -35,6 +35,9 @@ internal static class GitHubReleaseTests
         await Expect(() => Json(Stable("v0.5.10")), ReleaseStatus.Available, new(0, 5, 10));
         await Expect(() => Json(Stable("0.5.7")), ReleaseStatus.Current, new(0, 5, 7));
         await Expect(() => Json(Stable("v0.4.99")), ReleaseStatus.Current, new(0, 4, 99));
+        var running = Version.Parse(Endpoints.ClientVersion);
+        if (GitHubReleases.IsUpgrade(running, running) != GitHubReleases.IsLocalBuild)
+            throw new InvalidOperationException("Only a local preview should offer the matching stable build.");
         foreach (string invalid in new[] {
             "{", "{}", """{"tag_name":7}""", Stable("v1.2"), Stable("v2.0.0-rc1"), Stable("1.2.3.4"),
             """{"tag_name":"v1.0.0"}""", """{"tag_name":"v1.0.0","draft":false}""",

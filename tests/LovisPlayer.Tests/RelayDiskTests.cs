@@ -81,6 +81,7 @@ public static partial class RelayTests
         using var original = await OpenAsync(0);
         await VerifyAsync(original, 0, 4096);
         await WaitForQueueAsync(() => disk.Consumed > 0 && disk.Written < seek, "initial read");
+        Check(!disk.CoversRemainder(data.Length, 1), "a full prefetch budget was mistaken for EOF");
         long generation = disk.Generation;
         using (var probe = await RangeRequestAsync(viewer, url, data.Length - 8191, null))
         {
@@ -89,6 +90,25 @@ public static partial class RelayTests
                 "a short index probe replaced the playback queue");
         }
 
+        // MP4 can read a multi-megabyte moov atom at EOF, then seek back
+        // to the first media packet. The new disk range must not erase
+        // the middle of the index the auxiliary demuxer still needs.
+        int trailer = data.Length - 3 * mib - mib / 2 - 17;
+        using (var index = await OpenAsync(trailer))
+            await VerifyAsync(index, trailer, data.Length);
+        using var packets = await OpenAsync(44);
+        await VerifyAsync(packets, 44, 44 + mib);
+        await WaitForQueueAsync(() => disk.Start == 44, "post-index seek");
+        Check(bytes.Copy(0, block.AsSpan(0, 44)) == 44 && block.AsSpan(0, 44).SequenceEqual(data.AsSpan(0, 44)),
+            "MP4 file header was lost");
+        for (int offset = trailer; offset < data.Length; offset += block.Length)
+        {
+            int count = Math.Min(block.Length, data.Length - offset);
+            Check(bytes.Copy(offset, block.AsSpan(0, count)) == count &&
+                block.AsSpan(0, count).SequenceEqual(data.AsSpan(offset, count)), "incomplete trailing MP4 index");
+        }
+        Check(bytes.StoredBytes <= 12 * mib, "disk metadata exceeded its memory cap");
+        generation = disk.Generation;
         using var moved = await OpenAsync(seek);
         await VerifyAsync(moved, seek, seek + 4 * mib);
         await WaitForQueueAsync(() => disk.Generation > generation && disk.Start >= seek, "out-of-cache seek");
@@ -108,6 +128,10 @@ public static partial class RelayTests
         await VerifyAsync(hit, cached, data.Length);
         Check(disk.Generation == generation && disk.Written == data.Length &&
             requests.Skip(before).FirstOrDefault(-1) == edge, "cached seek re-downloaded committed bytes");
+        Check(disk.Start > 0 && !disk.CoversRemainder(data.Length, null) &&
+            !disk.CoversRemainder(data.Length, disk.Start - 1) && !disk.CoversRemainder(data.Length, data.Length) &&
+            !disk.CoversRemainder(data.Length + 1L, disk.Start) && disk.CoversRemainder(data.Length, disk.Start),
+            "a tail-only range must cover the current decoder packet and match the representation");
         Console.WriteLine("PASS  Disk prefetch across overlapping seeks, short probes and cached range reuse.");
     }
 }

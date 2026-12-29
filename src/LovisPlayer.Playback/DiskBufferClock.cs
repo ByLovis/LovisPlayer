@@ -18,7 +18,7 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
     private Task _worker = Task.CompletedTask;
     private Probe? _probe;
     private long _lastWrite, _nextAttempt, _restart, _aheadSince;
-    private double _from = double.PositiveInfinity, _through;
+    private double _from = double.PositiveInfinity, _through, _lastAttempt;
     private int _failures;
     private bool _stopped, _seeking;
 
@@ -41,18 +41,33 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
             _seeking = true;
             return;
         }
-        // An external soundtrack is not inside this file. A muted internal
-        // track still gives us the container clock without changing playback.
-        var track = native.Tracks.FirstOrDefault(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 }) ??
-            native.Tracks.FirstOrDefault(t => t is { Type: "audio", External: false, Id: > 0 });
-        if (!bytes.DiskActive || !native.Started || !native.Seekable || !native.CanReadTimeline ||
-            track == null || bytes.Length <= 0 || !double.IsFinite(native.Duration) || native.Duration <= 0)
+        long length = bytes.Length;
+        if (bytes.Disk is not { Available: true } disk || !native.Started || !native.Seekable ||
+            !native.CanReadTimeline || length <= 0 || !double.IsFinite(native.Duration) || native.Duration <= 0)
         {
             Reset();
             return;
         }
-        var source = new Source(native.LoadId, bytes.Disk?.Generation ?? -1,
-            bytes.Length, track.Id, track.FfmpegIndex, native.TimelineEdition);
+        // No audio decoder or bitrate estimate is needed once every byte
+        // from playback to EOF is available. Recheck this on every sample,
+        // including after seeks within the same generation. Never carry the
+        // shortcut into a new range as a decoded timestamp.
+        if (disk.CoversRemainder(length, native.PacketOffset))
+        {
+            Reset();
+            _through = native.Duration;
+            return;
+        }
+        // An external soundtrack is not inside this file. A muted internal
+        // track still gives us the container clock without changing playback.
+        var track = native.Tracks.FirstOrDefault(t => t is { Type: "audio", Selected: true, External: false, Id: > 0 }) ??
+            native.Tracks.FirstOrDefault(t => t is { Type: "audio", External: false, Id: > 0 });
+        if (track == null)
+        {
+            Reset();
+            return;
+        }
+        var source = new Source(native.LoadId, disk.Generation, length, track.Id, track.FfmpegIndex, native.TimelineEdition);
         double main = native.Cache.BufferedUntil(native.Position, native.Duration) ?? native.Position;
         if (source != _source || (_seeking || _restart != native.RestartCount) &&
             (main < _from || native.Position > Math.Max(_through, _probe?.Through ?? 0)))
@@ -92,11 +107,15 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
         }
         if (!_worker.IsCompleted || _aheadSince == 0 || now < _nextAttempt ||
             written < source.Length && now - _aheadSince < 250) return;
-        if (written <= _lastWrite && _failures is not (1 or 2) &&
+        // On a static partial cache a failed seek into one damaged cluster
+        // should not suppress probing forever once native playback moves on.
+        bool movedPastFailure = _failures == 3 && main >= _lastAttempt + 15;
+        if (written <= _lastWrite && _failures is not (1 or 2) && !movedPastFailure &&
             (MissingOffset < 0 || !bytes.Contains(MissingOffset))) return;
         double start = Math.Max(main, ThroughSeconds);
         if (start >= native.Duration) return;
         _from = Math.Min(_from, native.Position);
+        _lastAttempt = start;
         var next = _probe = new Probe(bytes, source, start, native.Duration);
         ProbeCount++;
         _worker = Task.Run(next.Run);
@@ -111,7 +130,7 @@ public sealed class DiskBufferClock(PlaybackBytes bytes)
         _failures = 0;
         _seeking = false;
         _from = double.PositiveInfinity;
-        _through = 0;
+        _through = _lastAttempt = 0;
         MissingOffset = LastEdge = -1;
     }
 

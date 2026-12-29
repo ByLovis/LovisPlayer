@@ -8,7 +8,10 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0, bool pr
     private const int MiB = 1024 * 1024;
     private const int PageSize = 64 * 1024;
     private const int MaxMiB = 128;
-    private const int Reservation = 2 * MiB / PageSize; // Each edge and the disjoint probe queue.
+    private const int Reservation = 2 * MiB / PageSize; // Default per edge and disjoint probe queue.
+    // A trailing MP4 index can span several MiB. The next media range replaces
+    // its disk window, so retain these pages within the existing metadata cap.
+    private const int TrailerPages = 5 * MiB / PageSize;
     // 64 KiB for data, 8 KiB for exact coverage, 1 KiB reserved for indexing.
     private const int PageCost = 73 * 1024;
     private const int MaxPages = MaxMiB * MiB / PageCost;
@@ -141,7 +144,7 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0, bool pr
 
         // Keep container headers, tail indexes and short disjoint probes.
         // The large sequential range already has a random-access backing.
-        if (DiskActive && !probe && offset >= 2 * MiB && offset + data.Length < total - 2 * MiB &&
+        if (DiskActive && !probe && offset >= Reservation * PageSize && offset + data.Length <= total - TrailerPages * PageSize &&
             Disk!.Contains(offset) && Disk.Contains(offset + data.Length - 1)) return;
 
         // Keep the lock short even for a large preloaded range. A concurrent
@@ -255,7 +258,13 @@ public sealed class PlaybackBytes(int capacityMiB, int readAheadMiB = 0, bool pr
         return node.Value;
     }
 
-    private bool IsEdge(long number, int edge) => number < edge || (_length - 1) / PageSize - number < edge;
+    private bool IsEdge(long number, int edge)
+    {
+        // Leave space for the head, disjoint probes and rolling pages even
+        // when a caller supplies a smaller budget than the usual 12 MiB.
+        int tail = Disk == null ? edge : Math.Min(TrailerPages + 1, Volatile.Read(ref _limit) / 2);
+        return number < edge || (_length - 1) / PageSize - number < tail;
+    }
 
     private LinkedListNode<Page> TakeVictim(long incoming, int edge)
     {

@@ -167,7 +167,12 @@ internal sealed partial class PlayerWindow
         Key key = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
         if (e.OriginalSource is TextBoxBase or ComboBox && key != Key.Escape) return;
         if (Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }) return;
-        if (key == Key.Tab) { Reveal(); return; }
+        if (key == Key.Tab)
+        {
+            _hudIdle.KeyboardNavigation = true;
+            Reveal();
+            return;
+        }
         // Tab navigation gives the focused control first use of its native keys.
         // Pointer clicks return focus to the surface, preserving playback shortcuts.
         if (e.OriginalSource is ButtonBase && key is Key.Space or Key.Enter) return;

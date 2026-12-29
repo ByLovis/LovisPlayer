@@ -19,6 +19,7 @@ param(
     [switch]$PinnedSdk,
     [switch]$NoRestore,
     [switch]$Installer,
+    [switch]$LocalBuild,
     [string]$OutputDirectory,
     [string]$Iscc,
     [string]$SigningThumbprint
@@ -178,11 +179,12 @@ function Publish-LovisPackage {
 
 $envBackup = @{}
 foreach ($name in @('DOTNET_ROOT', 'DOTNET_ROOT_X64', 'DOTNET_CLI_HOME', 'DOTNET_CLI_TELEMETRY_OPTOUT',
-    'DOTNET_NOLOGO', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE', 'NUGET_PACKAGES')) {
+    'DOTNET_NOLOGO', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE', 'NUGET_PACKAGES', 'LovisLocalBuild')) {
     $envBackup[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 Push-Location -LiteralPath $root
 try {
+    $env:LovisLocalBuild = $LocalBuild.IsPresent.ToString()
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $env:DOTNET_NOLOGO = '1'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'

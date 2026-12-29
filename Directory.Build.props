@@ -8,7 +8,9 @@
     <AnalysisLevel>latest</AnalysisLevel>
     <Deterministic>true</Deterministic>
     <Product>LovisPlayer</Product>
-    <Version>0.5.11</Version>
+    <Version>0.5.12</Version>
+    <DefineConstants Condition="'$(LovisLocalBuild)' == 'true'">$(DefineConstants);LOVIS_LOCAL</DefineConstants>
+    <InformationalVersion Condition="'$(LovisLocalBuild)' == 'true'">$(Version)-local</InformationalVersion>
     <Company>LovisPlayer</Company>
     <Authors>ByLovis</Authors>
     <Copyright>Copyright © 2026 ByLovis</Copyright>

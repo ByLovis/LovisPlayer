@@ -16,6 +16,9 @@ internal static class PlaybackTelemetryTests
         Check(queue.BufferedUntil(45, 60) == null, "discard the old queue after seeking past its endpoint");
         Check(queue.BufferedUntil(10, 0) == null && default(PlaybackCache).BufferedUntil(10, 60) == null,
             "live and empty cache must not invent a percentage");
+        var ranges = default(PlaybackCache) with { SeekableRanges = [(4, 20), (45, 60)] };
+        Check(ranges.BufferedUntil(10, 60) == 20 && ranges.BufferedUntil(35, 60) == null &&
+            ranges.BufferedUntil(46, 60) == 60, "only the range containing the playhead can fill a missing cache timestamp");
 
         var video = new PlaybackTrack(1, "video", "Dolby Vision", "", "hevc", true, false, 0);
         var audio = new PlaybackTrack(1, "audio", "Dolby Atmos", "", "aac", true, false, 1);

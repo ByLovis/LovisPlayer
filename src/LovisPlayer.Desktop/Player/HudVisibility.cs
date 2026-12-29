@@ -4,10 +4,31 @@ namespace LovisPlayer.Desktop;
 // without restarting a dispatcher timer for every mouse packet.
 internal sealed class HudIdle
 {
+    private const double WakeDistance = 12;
+    private Point? _anchor;
     private double _deadline;
     private bool _outside, _inactive, _held;
 
+    internal bool KeyboardNavigation { get; set; }
     internal double Remaining(double now) => _deadline - now;
+
+    // WPF can report a move when the hit target changes under a stationary
+    // pointer. Measure net travel in DIPs so slow motion counts but jitter
+    // cannot add up to a wake-up or keep extending a visible HUD's lifetime.
+    internal void Anchor(Point? position) => _anchor = position;
+
+    internal bool Moved(Point position)
+    {
+        if (_anchor is not Point start)
+        {
+            _anchor = position;
+            return false;
+        }
+        if ((position - start).LengthSquared < WakeDistance * WakeDistance) return false;
+        _anchor = position;
+        KeyboardNavigation = false;
+        return true;
+    }
 
     internal void Restart(double now)
     {
@@ -19,6 +40,7 @@ internal sealed class HudIdle
     {
         if (_outside == outside) return;
         _outside = outside;
+        if (outside) _anchor = null;
         Restart(now);
     }
 
@@ -26,12 +48,15 @@ internal sealed class HudIdle
     {
         if (_inactive == inactive) return;
         _inactive = inactive;
+        if (inactive) KeyboardNavigation = false;
         Restart(now);
     }
 
-    internal bool ShouldHide(double now, bool interacting)
+    internal bool ShouldHide(double now, bool interacting, bool controlFocused = false)
     {
-        if (interacting)
+        // Window activation can restore keyboard focus to the last button.
+        // Only deliberate keyboard navigation should keep the toolbar open.
+        if (interacting || (KeyboardNavigation && controlFocused))
         {
             _held = true;
             return false;
@@ -56,8 +81,14 @@ internal sealed partial class PlayerWindow
         _ui.SizeChanged += (_, _) => _hudIdle.Restart(Now);
         _ui.Volume.Released += () => _hudIdle.Restart(Now);
         _ui.Timeline.Released += () => _hudIdle.Restart(Now);
-        _ui.MouseEnter += (_, _) => _hudIdle.SetOutside(false, Now);
+        _ui.MouseEnter += (_, e) =>
+        {
+            _hudIdle.SetOutside(false, Now);
+            _hudIdle.Anchor(e.GetPosition(_ui));
+        };
         _ui.MouseLeave += (_, _) => _hudIdle.SetOutside(true, Now);
+        _ui.PreviewMouseDown += (_, _) => _hudIdle.KeyboardNavigation = false;
+        _ui.PreviewMouseWheel += (_, _) => _hudIdle.KeyboardNavigation = false;
         Activated += PlayerFocusChanged;
         Deactivated += PlayerFocusChanged;
         _ui.Activated += PlayerFocusChanged;
@@ -86,15 +117,26 @@ internal sealed partial class PlayerWindow
         RefreshTransport();
     }
 
+    internal void MoveHudPointer(Point position)
+    {
+        if (!_pinned && _hudIdle.Moved(position)) Reveal();
+    }
+
+    private static bool Hovered(FrameworkElement control) =>
+        control.IsMouseOver && control.IsVisible && new Rect(control.RenderSize).Contains(Mouse.GetPosition(control));
+
     private void UpdateHudVisibility()
     {
         if (_closing || _loading || _error || _pinned || !_ui.Bottom.IsVisible) return;
+        bool controlFocused = _ui.Bottom.IsKeyboardFocusWithin || _ui.TitleArea.IsKeyboardFocusWithin ||
+            _ui.Skip.IsKeyboardFocusWithin;
+        // A native move/resize or focus transfer may swallow MouseUp or
+        // MouseLeave. Confirm that the physical interaction still exists.
         bool interacting = _panel != null || _prompt != null || _dragging || _ui.Volume.IsScrubbing ||
-            _pressed != PressArea.None || _ui.Bottom.IsKeyboardFocusWithin || _ui.TitleArea.IsKeyboardFocusWithin ||
-            _ui.Skip.IsKeyboardFocusWithin || _ui.Bottom.IsMouseOver || _ui.BackGlass.IsMouseOver ||
-            _ui.WindowActions.IsMouseOver || _ui.Skip.IsMouseOver;
+            (_pressed != PressArea.None && Mouse.LeftButton == MouseButtonState.Pressed) ||
+            Hovered(_ui.Bottom) || Hovered(_ui.BackGlass) || Hovered(_ui.WindowActions) || Hovered(_ui.Skip);
         double now = Now;
-        if (!_hudIdle.ShouldHide(now, interacting))
+        if (!_hudIdle.ShouldHide(now, interacting, controlFocused))
         {
             // Schedule one precise wake-up only when less than two ordinary
             // playback ticks remain. Recheck all guards if the mouse moved.
@@ -107,6 +149,8 @@ internal sealed partial class PlayerWindow
             return;
         }
         _hudFinish.Stop();
+        _hudIdle.Anchor(_ui.IsMouseOver ? Mouse.GetPosition(_ui) : null);
+        if (controlFocused && _ui.IsActive) _ui.Surface.Focus();
         _ui.TopBar.Visibility = _ui.Bottom.Visibility = Visibility.Collapsed;
         _ui.Cursor = Cursors.None;
     }

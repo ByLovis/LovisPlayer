@@ -86,6 +86,8 @@ public partial class MainWindow : Window
             _closed = true;
             ClosePictures();
             _updateRequest?.Cancel();
+            _transfer?.Cancel();
+            DiscardDownloadedUpdate();
             FinishSidebarMotion();
             _searchTimer.Stop();
             _noticeTimer.Stop();

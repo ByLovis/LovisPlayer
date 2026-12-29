@@ -181,6 +181,37 @@ internal static partial class EngineTests
         await player.CommandAsync("seek", "14.5", "absolute+exact");
         await Until(() => player.Snapshot.Position >= 14.4 && !player.Snapshot.Seeking);
         Check(origin.ResumedReads > 0 && relay.BytesSent > 0, "no HTTP byte range requested after seek");
+
+        // This video has no audio and is twice the size of the native
+        // demuxer queue. A disk-backed stream can still be fully cached.
+        await player.StopAsync();
+        var bytes = new PlaybackBytes(12, 48, preferDisk: true);
+        var clock = new DiskBufferClock(bytes);
+        try
+        {
+            string buffered = relay.Register(FixtureHandler.File("video.y4m"), playbackBytes: bytes);
+            await player.LoadAsync(buffered).WaitAsync(Limit);
+            await Until(() => player.Snapshot is { Started: true, Seeking: false } &&
+                bytes.Disk is { Available: true, Length: > 0 } disk && disk.Written == disk.Length);
+            var first = player.Snapshot;
+            clock.Update(first);
+            Check(clock.ThroughSeconds == first.Duration && clock.ProbeCount == 0,
+                "a full disk cache must reach the end without an audio clock");
+            int reads = origin.ResumedReads;
+            await player.CommandAsync("seek", "12", "absolute+exact");
+            await Until(() => player.Snapshot is { Position: >= 11.9, Seeking: false } current &&
+                current.RestartCount > first.RestartCount);
+            clock.Update(player.Snapshot);
+            Check(clock.ThroughSeconds == first.Duration && origin.ResumedReads == reads,
+                "an in-cache seek lost the endpoint or fetched the video again");
+        }
+        finally
+        {
+            await player.StopAsync();
+            await clock.StopAsync();
+            await bytes.CloseAsync();
+        }
+        Console.WriteLine("PASS  Full disk cache and in-cache seek on a video-only network stream.");
     }
 
     // Receives only injected HttpClient requests. No public network access is necessary for these checks.

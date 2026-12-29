@@ -90,8 +90,8 @@ internal static class SamplePackTests
             await UntilAsync(() => ui.AcceptSkip.IsVisible && engine.Snapshot.Position is >= 20 and < 26,
                 "Missing end credits prompt.");
             Check(!ui.Bottom.IsVisible, "The skip prompt kept the controls awake.");
-            ui.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
-            { RoutedEvent = Mouse.PreviewMouseMoveEvent });
+            player.MoveHudPointer(new(200, 160));
+            player.MoveHudPointer(new(224, 160));
             Check(ui.Bottom.IsVisible && Math.Abs(ui.Timeline.Value - engine.Snapshot.Position) < .2,
                 "Revealing the timeline displayed a stale position.");
             ui.AcceptSkip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

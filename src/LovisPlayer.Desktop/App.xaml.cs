@@ -32,6 +32,7 @@ public partial class App : Application
             }
 
             _services = new PlayerServices();
+            UpdateInstaller.CleanPrevious(_services);
             DispatcherUnhandledException += (_, args) => LogFault(args.Exception);
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
             TaskScheduler.UnobservedTaskException += OnUnobservedTask;

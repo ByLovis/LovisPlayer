@@ -24,6 +24,22 @@
 
 GitHub Actions 中的「Windows x64 构建检查」可以手动运行，只检查编译、离线测试和 ZIP 内容，不上传安装包。
 
+### 本机开发与覆盖验证
+
+开发完成后默认只验证并覆盖当前用户已安装的副本。只有明确要求公开发布时才准备正式版、创建标签并上传 GitHub。使用新的构建目录，保留原配置和安装任务。
+
+```powershell
+$out = Join-Path '.artifacts' ('local-' + (Get-Date -Format yyyyMMdd-HHmmss))
+.\tools\Build.ps1 -Offline -LocalBuild -Test -UiTest -Installer -OutputDirectory $out
+.\tools\Install-Local.ps1 -OutputDirectory $out -RestartRunning
+```
+
+本机已有其他位置的 Inno Setup 7 时，构建命令可加 `-Iscc` 指定编译器路径。`-LocalBuild` 会在「关于」标出本地开发版。同版本号的正式版发布后，开发版仍可以在应用内升级到该正式版。覆盖前会检查安装记录、版本和安装包校验值。覆盖后核对可执行文件哈希并运行 `--check-install`。播放器正在运行时，`-RestartRunning` 会请求正常关闭并在自检后重新打开，无法正常退出时停止安装。省略该参数则只在播放器已退出时安装。
+
+核心测试的可选参数 `--update-download` 会从 GitHub 下载当前正式版安装程序，核验哈希和版本后清除临时副本，不运行安装程序。核验依据见 [GitHub 发布附件元数据](https://docs.github.com/en/rest/releases/assets)。应用内更新的安装选项见 [Inno Setup 命令行参数](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)，项目自定义的 `/LOVISUPDATEPID` 用于等待原进程退出。
+
+本机安装脚本另支持 `-OpenAfterInstall`，即使安装前播放器已退出，也会在自检通过后打开媒体库。
+
 ### 分项复测
 
 完成 Release 构建后，可在交互式 Windows 桌面运行以下命令。翻译与网盘请求由模拟服务处理。PikPak 测试需要独占 `127.0.0.1:17896`，请先结束正在进行的浏览器授权，并按顺序运行核心与界面测试。

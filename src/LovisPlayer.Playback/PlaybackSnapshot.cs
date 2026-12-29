@@ -112,6 +112,8 @@ public sealed record PlaybackSnapshot
     public bool Muted { get; init; }
     public bool Seekable { get; init; }
     public double Position { get; init; }
+    // Byte offset of the last packet consumed from the main demuxer.
+    internal long? PacketOffset { get; init; }
     public double Duration { get; init; }
     public double Volume { get; init; }
     public double Speed { get; init; } = 1;

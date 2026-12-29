@@ -41,6 +41,16 @@ public sealed class PlaybackDisk : IDisposable
         lock (_gate) return _file != null && offset >= _start && offset < _written;
     }
 
+    // Only a contiguous, committed range proves coverage. After a seek or
+    // ring rotation the last packet handed to the decoder must be inside
+    // that range. A tail index probe or the producer reaching EOF alone
+    // cannot prove that the gap ahead of the playhead has been filled.
+    public bool CoversRemainder(long length, long? packetOffset)
+    {
+        lock (_gate) return _file != null && _length == length && _written == length &&
+            (_start == 0 || packetOffset >= _start && packetOffset < _written);
+    }
+
     // On promotion the preload writer has stopped. Keep its committed prefix
     // in place, including the file handle's existing delete-on-close policy.
     internal bool Adopt(SafeFileHandle file, long committed, long length)
