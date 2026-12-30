@@ -24,6 +24,7 @@ internal static partial class EngineTests
 
     internal static async Task VerifyTranslationAsync()
     {
+        await VerifyTranslationEndpointsAsync();
         await VerifyModelAsync();
         using var sample = new TestMedia();
         await File.WriteAllTextAsync(sample.Subtitles, """
@@ -112,6 +113,66 @@ internal static partial class EngineTests
             await engine.GetAsync("sub-ass-override") == "strip" &&
             await engine.GetAsync("secondary-sub-pos") == "21.000000", "local translation style leaked to next item");
         Console.WriteLine("PASS  Subtitle translation · context, validation, whole-track extraction, dual lanes, refresh and restore.");
+    }
+
+    private static async Task VerifyTranslationEndpointsAsync()
+    {
+        foreach (string host in new[]
+        {
+            "localhost", "127.0.0.1", "[::1]", "10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254",
+            "192.168.1.8", "[fd01:2345::cafe]", "[fc00::42]", "[::ffff:192.168.1.8]"
+        })
+        {
+            var options = new SubtitleTranslationOptions { Endpoint = $"http://{host}:8000/" };
+            options.Validate();
+            Check(options.ChatEndpoint().PathAndQuery == "/v1/chat/completions", "local service base URL");
+        }
+        new SubtitleTranslationOptions { Endpoint = "https://192.168.0.2:8443/custom/v1/" }.Validate();
+        foreach (string endpoint in new[]
+        {
+            "http://9.255.255.255", "http://11.0.0.1", "http://172.15.255.255", "http://172.32.0.1",
+            "http://192.167.255.255", "http://192.169.0.1", "http://[fe80::1]", "http://[2001:db8::123]",
+            "http://[::ffff:203.0.113.2]", "http://192.168.1.8.invalid", "http://localhost.invalid",
+            "http://api.openai.com/v1", "http://192.168.0.1@10.0.0.2", "http://10.0.0.2/v1?key=test",
+            "http://10.0.0.2:0", "http://10.0.0.2/v1#secret", "ftp://10.0.0.2", "http://0.0.0.0"
+        })
+            await Expect<ArgumentException>(() => Task.Run(() =>
+                new SubtitleTranslationOptions { Endpoint = endpoint, ApiKey = "synthetic" }.Validate()));
+
+        const string root = "http://172.18.1.2:9000/magpie/v1";
+        foreach (var key in new[] { "", "synthetic" })
+        {
+            var options = new SubtitleTranslationOptions
+            {
+                Endpoint = root + "/chat/completions/", ApiKey = key, Model = "local-model"
+            };
+            using var http = new HttpClient(new LocalTranslationHandler(root, key));
+            var models = await new SubtitleModelCatalog(http).GetAsync(options, default);
+            Check(models is ["local-model"], "LAN model list");
+            var result = await new SubtitleTranslator(http).TranslateAsync(options, "zh-CN",
+                [new(0, 1200, "Ready.")], null, null, default);
+            Check(result.Lines is ["准备好了。"], "LAN chat completion");
+        }
+        Console.WriteLine("PASS  LAN HTTP model discovery, gateway prefixes, optional authentication and address boundaries.");
+    }
+
+    private sealed class LocalTranslationHandler(string root, string key) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Check(key.Length == 0 ? !request.Headers.Contains("Authorization") :
+                request.Headers.Authorization?.ToString() == $"Bearer {key}", "LAN credential isolation");
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsoluteUri == root + "/models")
+                return new() { Content = new StringContent("""{"data":[{"id":"local-model"}]}""") };
+            Check(request.Method == HttpMethod.Post && request.RequestUri?.AbsoluteUri == root + "/chat/completions",
+                "LAN translation path");
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Check(body.RootElement.GetProperty("model").GetString() == "local-model" &&
+                !body.RootElement.TryGetProperty("response_format", out _) && !body.RootElement.TryGetProperty("store", out _),
+                "provider-specific options reached a compatible service");
+            const string content = """{"translations":[{"id":1,"text":"准备好了。"}]}""";
+            return new() { Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } })) };
+        }
     }
 
     private static async Task VerifyModelAsync()

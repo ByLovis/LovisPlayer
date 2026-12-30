@@ -238,7 +238,7 @@ public sealed class SubtitleTranslator(HttpClient http, DiagnosticLog? log = nul
             ["messages"] = new[] { new { role = "system", content = Instructions }, new { role = "user", content = input } }
         };
         // Compatible providers need only implement the basic Chat Completions contract.
-        if (endpoint.AbsoluteUri == SubtitleTranslationOptions.OpenAiBase + "/chat/completions")
+        if (SubtitleTranslationOptions.IsOpenAiEndpoint(endpoint))
         {
             body["response_format"] = options.Model == SubtitleTranslationOptions.DefaultModel
                 ? StructuredResponse : new { type = "json_object" };

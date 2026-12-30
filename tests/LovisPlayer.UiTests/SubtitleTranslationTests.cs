@@ -481,7 +481,73 @@ internal static partial class Program
             }, DispatcherPriority.ApplicationIdle);
             await ClickAsync(shell, "配置翻译");
             await exercise.Task.Unwrap();
+            await LanTranslationSettingsAsync(shell, Path.Combine(app.Store.DirectoryPath, "lan"), app.Settings.SubtitleTranslation);
         }
         finally { shell.Close(); }
+    }
+
+    private sealed class LanTranslationFixture : HttpMessageHandler
+    {
+        internal const string Endpoint = "http://192.168.1.20:11434/v1";
+        internal const string Model = "local-chat";
+        internal int Requests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Requests);
+            if (request.Headers.Contains("Authorization") || request.Headers.Contains("X-Emby-Token"))
+                throw new TestFailure("Unexpected credentials sent to the private translation service.");
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsoluteUri == Endpoint + "/models")
+                return new() { Content = JsonContent.Create(new { data = new[] { new { id = Model } } }) };
+            if (request.Method != HttpMethod.Post || request.RequestUri?.AbsoluteUri != Endpoint + "/chat/completions")
+                throw new TestFailure("Unexpected private translation request.");
+            string body = await request.Content!.ReadAsStringAsync(ct);
+            using var chat = JsonDocument.Parse(body);
+            if (chat.RootElement.GetProperty("model").GetString() != Model || body.Contains("fixture-key"))
+                throw new TestFailure("Private translation reused the cloud model or key.");
+            const string content = """{"translations":[{"id":1,"text":"中午在车站见。"}]}""";
+            return new() { Content = JsonContent.Create(new { choices = new[] { new { message = new { content } } } }) };
+        }
+    }
+
+    private static async Task LanTranslationSettingsAsync(MainWindow owner, string path, SubtitleTranslationOptions cloud)
+    {
+        var fixture = new LanTranslationFixture();
+        using var app = new PlayerServices(path, new HttpClient(new LibraryHandler()), translationHttp: new(fixture));
+        app.Settings.SubtitleTranslation = cloud;
+        var dialog = SubtitleTranslationDialog.Create(owner, app);
+        var exercise = owner.Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                var password = Descendants<PasswordBox>(dialog).Single();
+                if (password.Password != "fixture-key") throw new TestFailure("Missing prior translation credential.");
+                Descendants<TextBox>(dialog).Single(t => AutomationProperties.GetName(t) == "翻译接口地址").Text =
+                    LanTranslationFixture.Endpoint;
+                var load = FindButtons(dialog, "获取列表").Single();
+                Fire(load);
+                await Until(() => load.IsEnabled);
+                if (password.Password.Length != 0 || !Text(dialog, "HTTP 会明文传输"))
+                    throw new TestFailure("Changing to LAN HTTP must clear the prior key and explain plaintext transport.");
+                var models = Descendants<ComboBox>(dialog).Single(c => AutomationProperties.GetName(c) == "模型列表");
+                if (!models.Items.Contains(LanTranslationFixture.Model) || fixture.Requests != 1)
+                    throw new TestFailure("Unable to fetch models over private HTTP without a key.");
+                models.SelectedItem = LanTranslationFixture.Model;
+                dialog.Opacity = 1;
+                await CaptureAsync(dialog, "translation-lan");
+                Fire(FindButtons(dialog, "测试翻译").Single());
+                await Until(() => dialog.Body.IsEnabled);
+                if (!Text(dialog, "测试成功") || fixture.Requests != 2)
+                    throw new TestFailure("Unable to test private HTTP translation.");
+                Fire(FindButtons(dialog, "保存").Single());
+            }
+            finally { if (dialog.IsVisible) dialog.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        bool saved = dialog.ShowDialog() == true;
+        await exercise.Task.Unwrap();
+        if (!saved || new SettingsStore(path).Value.SubtitleTranslation is not
+            { Endpoint: LanTranslationFixture.Endpoint, Model: LanTranslationFixture.Model, ApiKey: "" })
+            throw new TestFailure("Private translation settings did not survive reload without the cloud key.");
+        Console.WriteLine("PASS  Private HTTP translation, key isolation, model selection, test and save.");
     }
 }

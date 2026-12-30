@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Serialization;
 
 namespace LovisPlayer.Core;
@@ -18,18 +19,40 @@ public sealed class SubtitleTranslationOptions
 
     public string Target(string uiLanguage) => string.IsNullOrWhiteSpace(TargetLanguage) ? uiLanguage : TargetLanguage.Trim();
 
-    public Uri ChatEndpoint()
+    // Classify the literal destination only. A hostname resolving to a LAN IP
+    // on one lookup is not a guarantee about a later request.
+    public static bool IsLocalService(Uri uri)
     {
-        if (Endpoint.Length > 2048 || Endpoint.Any(char.IsControl) ||
-            !Uri.TryCreate(Endpoint.Trim(), UriKind.Absolute, out var uri) ||
-            !(uri.Scheme == "https" || uri.Scheme == "http" && uri.IsLoopback) ||
-            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
-            throw new ArgumentException("请输入不含账号、密钥和查询参数的 HTTPS 接口地址。本机服务也可用 HTTP。");
+        if (uri.IsLoopback) return true;
+        if (uri.HostNameType is not (UriHostNameType.IPv4 or UriHostNameType.IPv6) ||
+            !IPAddress.TryParse(uri.IdnHost, out var address)) return false;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        return IPAddress.IsLoopback(address) || address.IsIPv6UniqueLocal ||
+            address.GetAddressBytes() is [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
+    }
+
+    // Normalize the editable base URL and a full Chat Completions URL identically
+    // for the settings hints, model catalogue and both translation paths.
+    public static Uri? ParseChatEndpoint(string address)
+    {
+        if (address.Length > 2048 || address.Any(char.IsControl) ||
+            !Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) ||
+            !Endpoints.IsWeb(uri) || uri.Port <= 0 ||
+            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0) return null;
 
         string path = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
         if (uri.AbsolutePath == "/") path += "/v1";
         if (!path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) path += "/chat/completions";
         return new Uri(path);
+    }
+
+    public Uri ChatEndpoint()
+    {
+        var uri = ParseChatEndpoint(Endpoint) ??
+            throw new ArgumentException("请填写有效的 HTTP 或 HTTPS 接口地址，地址中不能包含账号、密钥、查询参数或片段。");
+        if (uri.Scheme == Uri.UriSchemeHttp && !IsLocalService(uri))
+            throw new ArgumentException("HTTP 仅支持本机和局域网私有 IP。请填写私有 IP 地址，或改用 HTTPS。");
+        return uri;
     }
 
     public void Validate()
@@ -40,14 +63,16 @@ public sealed class SubtitleTranslationOptions
         if (TargetLanguage.Length > 64 || TargetLanguage.Any(char.IsControl))
             throw new ArgumentException("请填写简短的目标语言名称或语言代码。");
         string key = KeyFor(uri);
-        if (!uri.IsLoopback && key.Length == 0) throw new ArgumentException("请填写翻译服务的 API 密钥。");
+        if (key.Length == 0 && !IsLocalService(uri)) throw new ArgumentException("请填写翻译服务的 API 密钥。");
         if (key.Length > 4096 || key.Any(c => c is < '!' or > '~'))
             throw new ArgumentException("请检查 API 密钥中是否有空格或无效字符。");
     }
 
     // Never forward an environment credential to a custom gateway, even one with a similar hostname.
     internal string KeyFor(Uri uri) => ApiKey.Trim() is { Length: > 0 } key ? key :
-        uri.AbsoluteUri == OpenAiBase + "/chat/completions" ? EnvironmentKey() : "";
+        IsOpenAiEndpoint(uri) ? EnvironmentKey() : "";
+
+    public static bool IsOpenAiEndpoint(Uri uri) => uri.AbsoluteUri == OpenAiBase + "/chat/completions";
 
     public static bool HasOpenAiKey => EnvironmentKey().Length > 0;
 

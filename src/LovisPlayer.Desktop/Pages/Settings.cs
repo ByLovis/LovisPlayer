@@ -91,12 +91,12 @@ public partial class MainWindow
                         () => Btn("编辑语言", LanguageSettings), "编辑语言"),
                     Toggle("音频直通", "仅用于支持 AC-3、DTS 或 TrueHD 的外接解码设备。", player.Passthrough, v => player.Passthrough = v)),
                 new SettingsGroup("AI 字幕翻译",
-                    Setting("翻译接口与目标语言", "文字字幕和实时识别共用此服务。播放时在「字幕」或「实时字幕」中单独开启翻译。",
+                    Setting("翻译接口与目标语言", "可选用本地或云端的 OpenAI 兼容接口。文字字幕和实时识别共用配置，播放时可分别开启翻译。",
                         () => Btn("配置翻译", () =>
                         {
                             if (SubtitleTranslationDialog.Create(this, _app).ShowDialog() == true) InvalidatePages();
                         }),
-                        "配置翻译 大模型 API 密钥 OpenAI 双语字幕 实时字幕 语音识别")),
+                        "配置翻译 大模型 API 密钥 OpenAI 兼容接口 Chat Completions 局域网 HTTP 双语字幕 实时字幕 语音识别")),
                 new SettingsGroup("语音识别",
                     Setting("语音模型", "在本机生成实时字幕。播放时需手动开启。", () => speech.ModelPicker(width: 268),
                         "Whisper Tiny Base Small Large v3 Turbo"),

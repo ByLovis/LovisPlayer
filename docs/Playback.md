@@ -74,11 +74,13 @@ HUD 与原生视频宿主按物理像素覆盖相同的客户区。窗口边缘�
 
 播放器优先处理当前播放位置的字幕，译文通过校验后逐批显示。并发数可设为 1–6，默认 3。各批携带相邻对白和可用的相关译名，返回顺序不影响原始时间轴。可选的同剧译名按媒体库、剧集、目标语言和翻译服务隔离。只有确实在同一组原文和译文中出现过的对应词才会保存。
 
-服务需要支持 [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)。在翻译设置里点「获取列表」或「刷新列表」时，播放器向同一服务的 `/models` 接口请求模型名，保留原地址的路径前缀。列表也可能包含不支持对话的模型，请选择合适的模型或手动输入名称。使用官方接口及默认模型时，播放器会通过[结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)约束译文和译名的格式。自定义接口只需在消息正文中返回约定的 JSON。播放器检查编号是否完整、唯一，再按原始次序组装结果。
+翻译服务需要提供 OpenAI 兼容的 [Chat Completions 接口](https://platform.openai.com/docs/api-reference/chat/create)。本机回环地址、[IPv4 私有地址](https://www.rfc-editor.org/rfc/rfc1918#section-3)（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）及 [IPv6 唯一本地地址](https://www.rfc-editor.org/rfc/rfc4193#section-3.1)（`fc00::/7`）可用 HTTP，服务不要求认证时可留空密钥。HTTP 明文传输，仅适用于可信网络。其他地址需要 HTTPS 和密钥。
+
+在翻译设置里点「获取列表」或「刷新列表」时，播放器向同一服务的 `/models` 接口请求模型名，保留原地址的路径前缀。列表也可能包含不支持对话的模型，请选择合适的模型或手动输入名称。使用 OpenAI 官方接口及默认模型时，播放器会通过[结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)约束译文和译名的格式。自定义接口只需在消息正文中返回约定的 JSON。播放器检查编号是否完整、唯一，再按原始次序组装结果。
 
 完整译文和已成功翻译的分段均由 Windows 当前账号加密缓存。外部字幕使用文本和时间轴识别，内封字幕按条目、媒体版本、所选轨道及可用的文件信息区分。完整译文的缓存独立于模型名和密钥。取消、切集或改变轨道时，过期任务无法给新的播放条目换字幕。
 
-开发验证可分别运行 `LovisPlayer.Tests --translation` 和 `LovisPlayer.UiTests --translation`。后者追加 `--capture <目录>` 可用 FFmpeg 和项目的原创全景图验证双语字幕在不同窗口和缩放下的实际像素位置。两项测试均使用模拟服务。可选的 `LovisPlayer.Tests --translation-live` 只在检测到 `OPENAI_API_KEY` 时向官方接口发送两句示例台词，可能产生费用。
+开发验证可分别运行 `LovisPlayer.Tests --translation` 和 `LovisPlayer.UiTests --translation`。后者追加 `--capture <目录>` 可用 FFmpeg 和项目的原创全景图验证双语字幕在不同窗口和缩放下的实际像素位置。两项测试均使用模拟服务。可选的 `LovisPlayer.Tests --translation-live` 只在检测到 `OPENAI_API_KEY` 时向 OpenAI 官方接口发送两句示例台词，可能产生费用。
 
 ### 实时字幕识别
 

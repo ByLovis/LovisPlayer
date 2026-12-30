@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.5.13 · 2026-12-30
+
+- 修复 [#2](https://github.com/ByLovis/LovisPlayer/issues/2)。AI 字幕翻译支持通过 HTTP 连接本机和局域网私有 IP 上的 OpenAI 兼容接口。服务未启用鉴权时可留空密钥。文字字幕和识别字幕共用此设置。
+
 ## 0.5.12 · 2026-12-30
 
 - 新增飞牛影视局域网支持（实验性），可浏览媒体库、分季选集、播放原文件和同步进度，支持跨季续播。由 [@huanjinm](https://github.com/huanjinm) 贡献并参与实机验证（[PR #1](https://github.com/ByLovis/LovisPlayer/pull/1)）。

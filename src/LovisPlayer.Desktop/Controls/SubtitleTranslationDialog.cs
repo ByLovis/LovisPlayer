@@ -21,23 +21,61 @@ internal static class SubtitleTranslationDialog
         var current = app.Settings.SubtitleTranslation;
         var dialog = new Sheet(owner, "AI 字幕翻译", 520);
         string uiLanguage = UiLanguage(owner);
-        var endpoint = Field(current.Configured ? current.Endpoint : SubtitleTranslationOptions.OpenAiBase, "翻译接口地址");
+        bool hasEnvironmentKey = SubtitleTranslationOptions.HasOpenAiKey;
+        string initial = current.Configured ? current.Endpoint : hasEnvironmentKey ? SubtitleTranslationOptions.OpenAiBase : "";
+        var endpoint = Field(initial, "翻译接口地址");
         endpoint.MaxLength = 2048;
         var password = new PasswordBox { MaxLength = 4096, Password = current.ApiKey };
-        bool keyEdited = false;
-        password.PasswordChanged += (_, _) => keyEdited = true;
         dialog.Body.Children.Add(Labeled("翻译接口地址", endpoint,
-            "使用兼容 OpenAI 的基础地址或完整的 /chat/completions 地址。清空地址并保存可停用服务。"));
-        string keyHint = SubtitleTranslationOptions.HasOpenAiKey
-            ? "已检测到 OPENAI_API_KEY，仅在 OpenAI 官方接口留空时使用。"
-            : "仅 OpenAI 官方接口可在留空时读取 OPENAI_API_KEY。";
-        dialog.Body.Children.Add(Labeled("API 密钥", password, "手动填写的密钥由当前 Windows 账号加密保存。" + keyHint));
+            "支持自建或第三方的 OpenAI 兼容接口。填写基础地址或完整的 /chat/completions 地址，清空后保存可停用。"));
+        var keyHint = Txt("", 12, "Muted", wrap: true);
+        dialog.Body.Children.Add(Labeled("API 密钥", password));
+        dialog.Body.Children.Add(keyHint.Space(top: 4));
+
+        Uri? Address() => SubtitleTranslationOptions.ParseChatEndpoint(endpoint.Text);
+        Uri? keyOrigin = Address();
+        password.PasswordChanged += (_, _) => keyOrigin = Address();
+        endpoint.TextChanged += (_, _) => RefreshConnection();
+        RefreshConnection();
+
+        void RefreshConnection()
+        {
+            var address = Address();
+            // A saved or newly entered credential belongs to one origin. This
+            // also covers a change from HTTPS to HTTP on the same host.
+            if (address != null && keyOrigin != null && !Endpoints.SameOrigin(keyOrigin, address))
+            {
+                keyOrigin = null;
+                password.Clear();
+            }
+
+            string hint = "请使用所选服务的密钥。本机和局域网私有 IP 支持 HTTP。";
+            if (address != null && SubtitleTranslationOptions.IsLocalService(address))
+            {
+                hint = "本地服务未启用鉴权时可留空。";
+                if (address.Scheme == Uri.UriSchemeHttp)
+                    hint += "HTTP 会明文传输字幕和密钥，请仅在可信网络中使用。";
+            }
+            else if (address != null && SubtitleTranslationOptions.IsOpenAiEndpoint(address))
+            {
+                hint = hasEnvironmentKey
+                    ? "留空时使用 OPENAI_API_KEY，切换到其他服务不会发送此密钥。"
+                    : "请填写服务密钥，也可通过环境变量 OPENAI_API_KEY 配置此接口。";
+            }
+            keyHint.Text = hint;
+            AutomationProperties.SetHelpText(password, hint);
+        }
 
         SubtitleTranslationOptions Validate(SubtitleTranslationOptions options)
         {
             options.Validate();
-            if (!keyEdited && current.ApiKey.Length > 0 && !Endpoints.SameOrigin(current.ChatEndpoint(), options.ChatEndpoint()))
-                throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥。");
+            if (options.ApiKey.Length > 0)
+            {
+                var target = options.ChatEndpoint();
+                if (keyOrigin != null && !Endpoints.SameOrigin(keyOrigin, target))
+                    throw new ArgumentException("服务地址已更换，请重新填写新服务的密钥。");
+                keyOrigin = target;
+            }
             return options;
         }
         var selectedModel = AddModelPicker(dialog, app, endpoint, password, current.Model,

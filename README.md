@@ -7,7 +7,7 @@
 
 适用于 Windows x64 的媒体播放器，支持本地文件、网络直链、网盘、Emby 和飞牛影视
 
-[v0.5.12](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.12) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/LovisPlayer-0.5.12-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/LovisPlayer-0.5.12-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.12/SHA256SUMS.txt)
+[v0.5.13](https://github.com/ByLovis/LovisPlayer/releases/tag/v0.5.13) · **[安装版 EXE](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.13/LovisPlayer-0.5.13-Setup-x64.exe)** · **[免安装 ZIP](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.13/LovisPlayer-0.5.13-win-x64.zip)** · [SHA-256](https://github.com/ByLovis/LovisPlayer/releases/download/v0.5.13/SHA256SUMS.txt)
 
 [使用指南](docs/Guide.md) · [界面预览](docs/Screenshots.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/ByLovis/LovisPlayer/issues)
 
@@ -29,7 +29,7 @@
 
 ## 字幕与翻译
 
-**已有文字字幕**　在「设置 → 音轨与字幕」里[配置兼容 OpenAI 的翻译服务](docs/Guide.md#ai-字幕翻译)。播放时选中字幕轨，打开「AI 字幕翻译」。译文在上，原文在下。
+**已有文字字幕**　在「设置 → 音轨与字幕」里[配置翻译服务](docs/Guide.md#ai-字幕翻译)。支持 OpenAI 兼容的 Chat Completions 接口，可选本机、局域网或云端服务。播放时选中字幕轨，打开「AI 字幕翻译」。译文在上，原文在下。
 
 **没有字幕**　在「字幕 → [实时字幕](docs/Guide.md#实时字幕)」下载或导入 Whisper 模型，识别可预读的内置音轨。语音识别在本机完成，支持 CPU 和 Vulkan。需要译文时，再打开「AI 翻译识别字幕」。
 
